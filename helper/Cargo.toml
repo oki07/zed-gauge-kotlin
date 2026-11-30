@@ -1,0 +1,13 @@
+[package]
+name = "gauge-kotlin-helper"
+version = "0.1.0"
+edition = "2024"
+description = "Language server helper for the Gauge for Kotlin Zed extension"
+repository = "https://github.com/oki07/zed-gauge-kotlin"
+publish = false
+
+[dependencies]
+humantime = "2.4.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"

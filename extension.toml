@@ -1,0 +1,15 @@
+id = "gauge-kotlin"
+name = "Gauge for Kotlin"
+version = "0.1.0"
+schema_version = 1
+authors = ["oki07"]
+description = "Gauge specifications and concepts, for projects whose steps are written in Kotlin"
+repository = "https://github.com/oki07/zed-gauge-kotlin"
+
+[language_servers.gauge]
+name = "Gauge"
+languages = ["Gauge Specification", "Gauge Concept"]
+
+[grammars.gauge]
+repository = "https://github.com/oki07/tree-sitter-gauge"
+rev = "6c4906c4ce515f01fced603b14b59a1e914d085b"
