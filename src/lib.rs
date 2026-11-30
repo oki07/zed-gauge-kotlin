@@ -4,8 +4,8 @@
 use zed_extension_api::{self as zed, LanguageServerId, Result, Worktree};
 
 const HELPER: &str = "gauge-kotlin-helper";
-const INSTALL: &str =
-    "cargo install --locked --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper";
+const INSTALL: &str = "cargo install --locked --config net.git-fetch-with-cli=true \
+                       --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper";
 
 struct GaugeKotlin;
 

@@ -20,8 +20,13 @@ example after `gh auth setup-git`).
 1. Install the helper:
 
    ```sh
-   cargo install --locked --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper
+   cargo install --locked --config net.git-fetch-with-cli=true \
+       --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper
    ```
+
+   `net.git-fetch-with-cli` makes Cargo fetch with git itself, and so with
+   your git credentials; without it Cargo cannot fetch a private
+   repository. Run the same command again to update the helper.
 
    Cargo puts it in `~/.cargo/bin`. Zed finds it on the `PATH` your login
    shell sets for the project directory, also when Zed is started from the
