@@ -10,9 +10,11 @@ helper, `gauge-kotlin-helper`.
 
 ## Install
 
-You need Zed, Gauge (`gauge` on the `PATH` your login shell sets), Rust
-installed with rustup, and git access to the two repositories this
-extension is built from: this one and
+You need Zed; Gauge, and the JDK and build tool (Maven or Gradle) your
+Gauge project uses, installed where
+[Gauge can find them](#where-gauges-tools-are-found); Rust installed with
+rustup; and git access to the two repositories this extension is built
+from: this one and
 [tree-sitter-gauge](https://github.com/oki07/tree-sitter-gauge). Both are
 private, so git must be able to fetch them with your credentials (for
 example after `gh auth setup-git`).
@@ -31,7 +33,8 @@ example after `gh auth setup-git`).
    Cargo puts it in `~/.cargo/bin`. Zed finds it on the `PATH` your login
    shell sets for the project directory, also when Zed is started from the
    Dock, so `~/.cargo/bin` must be on that `PATH` (rustup's installer adds
-   it). The helper finds `gauge` the same way.
+   it). The helper finds `gauge` the same way, and Gauge finds Java and
+   your build tool in the same environment.
 
 2. Clone this repository, then in Zed run `zed: install dev extension` and
    choose the clone. Zed compiles the extension and fetches the grammar from
@@ -43,6 +46,37 @@ example after `gh auth setup-git`).
    Gauge's included, only in trusted projects.
 
 No settings are needed.
+
+## Where Gauge's tools are found
+
+When Zed opens a project, it starts your login shell in the project
+directory, as an interactive shell, and reads its environment, also when
+Zed is started from the Dock; a project opened with the `zed` command
+uses that terminal's environment instead. The extension starts the helper
+with this environment, and the helper starts `gauge daemon --lsp` with it,
+so Gauge and the Java runner it starts find their tools there:
+
+- `gauge-kotlin-helper` and `gauge`: on the `PATH`.
+- Java: the JDK in `gauge_java_home` (a property in the project's
+  `env/default/java.properties`), else in `JAVA_HOME`, else `java` on the
+  `PATH`.
+- The build tool, which the Java runner runs when it starts, to check that
+  the project's `gauge-java` dependency matches the installed runner: for
+  a Maven project (`pom.xml`), `mvn` on the `PATH`; for a Gradle project
+  with `build.gradle`, the project's `gradlew`, else `gradle` on the
+  `PATH`. Nothing runs Gradle in a project that has only
+  `build.gradle.kts`.
+
+Tools that set these per directory, such as mise, asdf or direnv, work
+when your shell's startup files activate them.
+
+If one is missing, Gauge still starts, and its own log, `logs/lsp.log` in
+the project, says what the Java runner could not find, for example
+`exec: "mvn": executable file not found in $PATH` or
+`Unable to locate a Java Runtime`. Set it up in your shell's startup
+files until a new terminal finds it in the project directory (or, for
+Java, set `gauge_java_home`), then quit and reopen Zed: Zed reads the
+environment when it opens the project.
 
 ## The helper's log
 
