@@ -179,7 +179,7 @@ pub fn exit_report(status: ExitStatus, printed: &str, versions: &Versions) -> Op
     let fence = "`".repeat(longest.max(2) + 1);
     let mut report = format!(
         "Exception occurred in Gauge executable. Please report an issue to {ISSUES} with \
-         following details:\n\n#### Gauge process {exit}\n{fence}\n{printed}\n{fence}\n"
+         following details:\n\nGauge process {exit}\n{fence}\n{printed}\n{fence}\n"
     );
     if let Some(editor) = &versions.editor {
         report.push_str(&format!("* IDE version: {editor}\n"));
@@ -240,7 +240,7 @@ mod tests {
                 "Exception occurred in Gauge executable. Please report an issue to \
                  https://github.com/getgauge/gauge/issues with following details:\n\
                  \n\
-                 #### Gauge process exited with code 1\n\
+                 Gauge process exited with code 1\n\
                  ```\n\
                  panic: boom\n\
                  \tat main.go:1\n\
@@ -264,7 +264,7 @@ mod tests {
     fn a_daemon_stopped_by_a_signal_is_reported_with_the_signal() {
         let report = exit_report(ExitStatus::from_raw(libc::SIGABRT), "abort", &known()).unwrap();
         assert!(
-            report.contains("\n#### Gauge process was stopped by signal 6\n"),
+            report.contains("\nGauge process was stopped by signal 6\n"),
             "{report}"
         );
     }

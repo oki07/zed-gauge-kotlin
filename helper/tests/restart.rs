@@ -580,7 +580,7 @@ fn exit_report(code: i32, printed: &str) -> Value {
         "Exception occurred in Gauge executable. Please report an issue to \
          https://github.com/getgauge/gauge/issues with following details:\n\
          \n\
-         #### Gauge process exited with code {code}\n\
+         Gauge process exited with code {code}\n\
          ```\n\
          {printed}\n\
          ```\n\

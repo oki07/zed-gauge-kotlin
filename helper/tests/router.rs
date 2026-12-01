@@ -693,7 +693,7 @@ fn a_project_whose_daemon_exits_with_an_error_after_printing_a_line_is_shown_to_
     assert_eq!(shown["params"]["type"], 1);
     let text = shown["params"]["message"].as_str().unwrap();
     assert!(
-        text.contains("\n#### Gauge process exited with code 1\n```\nboom in kotlin\n```\n"),
+        text.contains("\nGauge process exited with code 1\n```\nboom in kotlin\n```\n"),
         "{text}"
     );
     editor.definition(2, &spec);
