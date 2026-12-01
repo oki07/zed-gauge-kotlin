@@ -410,8 +410,7 @@ fn watch(project: &Path, log: &Log, tell: &dyn Fn(Told), running: &classpath::Ru
                     failed = Some(inputs);
                 }
             }
-        } else if !changed.is_empty() {
-            let Some(old) = &cache else { continue };
+        } else if let Some(old) = cache.as_ref().filter(|_| !changed.is_empty()) {
             let mut read = Cache {
                 tool,
                 build: old.build.clone(),
@@ -532,7 +531,6 @@ fn ask(
     Ok(cache)
 }
 
-/// Keeps what was read, and tells when the steps changed.
 /// Keeps what was read, and tells when the steps changed. What cannot be
 /// written is still what the next poll compares with, so that the build
 /// tool is not asked again for it; the runner then does not get it.
