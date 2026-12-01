@@ -1,0 +1,1155 @@
+//! The step implementations of a project's Kotlin sources: the functions
+//! annotated with Gauge's `@Step`, and the texts the annotations give.
+//!
+//! Sources are read with tree-sitter's Kotlin grammar. A step text is read
+//! when it is written as a string literal or a raw string, as several texts
+//! (aliases, as arguments or as `value = [...]`), as texts joined with `+`,
+//! or with a `const val` of the project's Kotlin sources (top level, in an
+//! object or a companion object, in any file), alone, joined with `+` or in
+//! a string template. Any other text is not guessed at: the annotation gets
+//! a warning that says why it cannot be read.
+//!
+//! The annotation is recognised by its full name, `com.thoughtworks.gauge.Step`,
+//! or by a simple name that an import gives it, also through an alias and
+//! inside `@[...]`. The function may be in any class or object or at top
+//! level.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tree_sitter::{Node, Parser, Point};
+
+/// The annotation, by its full name.
+const STEP: [&str; 4] = ["com", "thoughtworks", "gauge", "Step"];
+
+/// Folders that hold what a build made, not sources, skipped outside a
+/// `src` folder. Hidden folders are skipped everywhere.
+const BUILD_OUTPUTS: [&str; 4] = ["build", "target", "out", "node_modules"];
+
+/// A position as the language server protocol counts it: line from 0, and
+/// character in UTF-16 code units from the start of the line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub line: usize,
+    pub character: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub start: Position,
+    pub end: Position,
+}
+
+/// A function that implements a step, under one of its texts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The text as the annotation gives it, parameters in `<...>`.
+    pub text: String,
+    /// The text with each parameter as `{}`, as Gauge asks for a step.
+    pub value: String,
+    pub file: PathBuf,
+    /// The function, from its first annotation to its end.
+    pub function: Range,
+    /// Every text of the annotation that could be read.
+    pub aliases: Vec<String>,
+    /// The annotation gives several texts.
+    pub has_alias: bool,
+}
+
+/// An annotation whose text cannot be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub range: Range,
+    pub message: String,
+}
+
+/// What the project's Kotlin sources implement.
+#[derive(Debug, Default)]
+pub struct Steps {
+    pub entries: Vec<Entry>,
+    /// By file; a file with no warning is not listed.
+    pub warnings: BTreeMap<PathBuf, Vec<Warning>>,
+}
+
+impl Steps {
+    pub fn named(&self, value: &str) -> impl Iterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .filter(move |entry| entry.value == value)
+    }
+}
+
+/// The project's Kotlin sources: as on disk, or as the editor has them while
+/// they are open.
+pub struct Index {
+    root: PathBuf,
+    /// The project's folder with no link in its path, to know a source the
+    /// editor names through a link, or not through one.
+    resolved_root: Option<PathBuf>,
+    files: BTreeMap<PathBuf, Facts>,
+    steps: Option<Steps>,
+}
+
+impl Index {
+    /// Reads every Kotlin source under `root`.
+    pub fn scan(root: &Path) -> Index {
+        let mut index = Index {
+            root: root.to_path_buf(),
+            resolved_root: fs::canonicalize(root).ok(),
+            files: BTreeMap::new(),
+            steps: None,
+        };
+        let mut sources = Vec::new();
+        find_sources(root, false, &mut sources);
+        for path in sources {
+            index.load(&path);
+        }
+        index
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// `path`, when it is one of the project's Kotlin sources, under the
+    /// project's folder as the index names it. A source is a `.kt` file
+    /// under the project's folder, not in a hidden folder nor, outside a
+    /// `src` folder, in a folder a build writes.
+    fn own(&self, path: &Path) -> Option<PathBuf> {
+        let relative = match path.strip_prefix(&self.root) {
+            Ok(relative) => relative.to_path_buf(),
+            Err(_) => {
+                let folder = fs::canonicalize(path.parent()?).ok()?;
+                let relative = folder.strip_prefix(self.resolved_root.as_ref()?).ok()?;
+                relative.join(path.file_name()?)
+            }
+        };
+        if relative
+            .extension()
+            .is_none_or(|extension| extension != "kt")
+        {
+            return None;
+        }
+        let mut in_src = false;
+        for folder in relative.parent().into_iter().flat_map(Path::components) {
+            let name = folder.as_os_str().to_string_lossy();
+            if skipped(&name, in_src) {
+                return None;
+            }
+            in_src |= name == "src";
+        }
+        Some(self.root.join(relative))
+    }
+
+    /// Reads `text` as the source at `path`.
+    pub fn read(&mut self, path: &Path, text: &str) {
+        if let Some(path) = self.own(path) {
+            self.files.insert(path, Facts::of(text));
+            self.steps = None;
+        }
+    }
+
+    /// Reads the source at `path` from disk; forgets it when there is none.
+    pub fn load(&mut self, path: &Path) {
+        match fs::read_to_string(path) {
+            Ok(text) => self.read(path, &text),
+            Err(_) => self.remove(path),
+        }
+    }
+
+    pub fn remove(&mut self, path: &Path) {
+        if let Some(path) = self.own(path)
+            && self.files.remove(&path).is_some()
+        {
+            self.steps = None;
+        }
+    }
+
+    /// Whether the source at `path` is read, as `path` names it.
+    pub fn has(&self, path: &Path) -> bool {
+        self.own(path)
+            .is_some_and(|path| self.files.contains_key(&path))
+    }
+
+    /// The steps implemented in the source at `path`.
+    pub fn steps_in(&mut self, path: &Path) -> Vec<Entry> {
+        let Some(path) = self.own(path) else {
+            return Vec::new();
+        };
+        let steps = self.steps();
+        steps
+            .entries
+            .iter()
+            .filter(|entry| entry.file == path)
+            .cloned()
+            .collect()
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.files.keys().map(PathBuf::as_path)
+    }
+
+    pub fn steps(&mut self) -> &Steps {
+        self.steps.get_or_insert_with(|| resolve(&self.files))
+    }
+}
+
+fn skipped(folder: &str, in_src: bool) -> bool {
+    folder.starts_with('.') || (!in_src && BUILD_OUTPUTS.contains(&folder))
+}
+
+fn find_sources(folder: &Path, in_src: bool, sources: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if kind.is_dir() && !skipped(&name, in_src) {
+            find_sources(&path, in_src || name == "src", sources);
+        } else if kind.is_file() && name.ends_with(".kt") {
+            sources.push(path);
+        }
+    }
+}
+
+/// The text of a step with each parameter, `<...>`, as `{}`: the form in
+/// which Gauge names a step.
+pub fn step_value(text: &str) -> String {
+    let mut value = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        value.push_str(&rest[..open]);
+        let after = &rest[open..];
+        match after.find(['>', '\n', '\r']) {
+            Some(close) if after.as_bytes()[close] == b'>' => {
+                value.push_str("{}");
+                rest = &after[close + 1..];
+            }
+            _ => {
+                value.push('<');
+                rest = &after[1..];
+            }
+        }
+    }
+    value.push_str(rest);
+    value
+}
+
+/// What one source says about steps, before names are looked up in the
+/// others.
+#[derive(Debug, Default)]
+struct Facts {
+    package: Vec<String>,
+    imports: Vec<Import>,
+    constants: Vec<Constant>,
+    annotations: Vec<Annotation>,
+}
+
+#[derive(Debug)]
+struct Import {
+    path: Vec<String>,
+    /// The name it gives: the alias, else the last part of the path.
+    name: Option<String>,
+    /// `import path.*`
+    all: bool,
+}
+
+#[derive(Debug)]
+struct Constant {
+    /// Every full name it can be reached by (a companion object's member
+    /// also through the companion's own name).
+    names: Vec<Vec<String>>,
+    /// The classes and objects it is written in, for the names its value
+    /// uses.
+    scope: Vec<String>,
+    value: Expr,
+}
+
+#[derive(Debug)]
+struct Annotation {
+    scope: Vec<String>,
+    /// One per text; several for aliases.
+    texts: Vec<Expr>,
+    has_alias: bool,
+    range: Range,
+    function: Range,
+}
+
+#[derive(Debug, Clone)]
+enum Expr {
+    Text(String),
+    /// A name, possibly qualified: `NAME`, `Texts.NAME`.
+    Name(Vec<String>),
+    Join(Vec<Expr>),
+    /// Why it is not read.
+    Unread(String),
+}
+
+impl Facts {
+    fn of(text: &str) -> Facts {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_kotlin::language())
+            .expect("the Kotlin grammar fits the tree-sitter library");
+        let Some(tree) = parser.parse(text, None) else {
+            return Facts::default();
+        };
+        let mut reader = Reader {
+            text,
+            lines: line_starts(text),
+            facts: Facts::default(),
+        };
+        reader.visit(tree.root_node(), &mut Vec::new(), None);
+        reader.facts
+    }
+}
+
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+        .collect()
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    lines: Vec<usize>,
+    facts: Facts,
+}
+
+impl Reader<'_> {
+    fn source(&self, node: Node) -> &str {
+        &self.text[node.byte_range()]
+    }
+
+    fn position(&self, point: Point) -> Position {
+        let start = self
+            .lines
+            .get(point.row)
+            .copied()
+            .unwrap_or(self.text.len());
+        let end = (start + point.column).min(self.text.len());
+        let line = self.text.get(start..end).unwrap_or("");
+        Position {
+            line: point.row,
+            character: line.encode_utf16().count(),
+        }
+    }
+
+    fn range(&self, node: Node) -> Range {
+        Range {
+            start: self.position(node.start_position()),
+            end: self.position(node.end_position()),
+        }
+    }
+
+    /// Walks the tree, keeping the classes and objects it is in, and the
+    /// name of the companion object it is in, if any.
+    fn visit(&mut self, node: Node, scope: &mut Vec<String>, companion: Option<&str>) {
+        match node.kind() {
+            "package_header" => {
+                if let Some(name) = named_children(node).find(|n| n.kind() == "identifier") {
+                    self.facts.package = self.dotted(name);
+                }
+            }
+            "import_header" => self.import(node),
+            "class_declaration" | "object_declaration" => {
+                let name = named_children(node).find(|n| n.kind() == "type_identifier");
+                let Some(name) = name.map(|name| self.source(name).to_string()) else {
+                    return;
+                };
+                scope.push(name);
+                for child in named_children(node) {
+                    self.visit(child, scope, None);
+                }
+                scope.pop();
+            }
+            "companion_object" => {
+                let name = named_children(node)
+                    .find(|n| n.kind() == "type_identifier")
+                    .map_or("Companion", |name| self.source(name))
+                    .to_string();
+                for child in named_children(node) {
+                    self.visit(child, scope, Some(&name));
+                }
+            }
+            "property_declaration" => self.constant(node, scope, companion),
+            "function_declaration" => {
+                self.annotations(node, scope);
+                for child in named_children(node) {
+                    self.visit(child, scope, companion);
+                }
+            }
+            _ => {
+                for child in named_children(node) {
+                    self.visit(child, scope, companion);
+                }
+            }
+        }
+    }
+
+    /// The parts of a dotted name, such as a package's.
+    fn dotted(&self, node: Node) -> Vec<String> {
+        named_children(node)
+            .map(|part| self.source(part).to_string())
+            .collect()
+    }
+
+    fn import(&mut self, node: Node) {
+        let Some(path) = named_children(node).find(|n| n.kind() == "identifier") else {
+            return;
+        };
+        let path = self.dotted(path);
+        let all = named_children(node).any(|n| n.kind() == "wildcard_import");
+        let alias = named_children(node)
+            .find(|n| n.kind() == "import_alias")
+            .and_then(|alias| named_children(alias).find(|n| n.kind() == "type_identifier"))
+            .map(|alias| self.source(alias).to_string());
+        let name = if all {
+            None
+        } else {
+            alias.or_else(|| path.last().cloned())
+        };
+        self.facts.imports.push(Import { path, name, all });
+    }
+
+    fn constant(&mut self, node: Node, scope: &[String], companion: Option<&str>) {
+        let is_const = named_children(node)
+            .filter(|n| n.kind() == "modifiers")
+            .flat_map(named_children)
+            .any(|modifier| self.source(modifier) == "const");
+        let name = named_children(node)
+            .find(|n| n.kind() == "variable_declaration")
+            .and_then(|declaration| named_children(declaration).next())
+            .map(|name| self.source(name).to_string());
+        let (true, Some(name)) = (is_const, name) else {
+            return;
+        };
+        let value = children(node)
+            .skip_while(|child| child.kind() != "=")
+            .find(Node::is_named)
+            .map_or_else(|| Expr::Unread("it has no value".into()), |v| self.expr(v));
+        let mut full = self.facts.package.clone();
+        full.extend(scope.iter().cloned());
+        let mut names = vec![[full.clone(), vec![name.clone()]].concat()];
+        if let Some(companion) = companion {
+            full.push(companion.to_string());
+            full.push(name);
+            names.push(full);
+        }
+        self.facts.constants.push(Constant {
+            names,
+            scope: scope.to_vec(),
+            value,
+        });
+    }
+
+    /// The `@Step` annotations of a function.
+    fn annotations(&mut self, function: Node, scope: &[String]) {
+        let annotations: Vec<Node> = named_children(function)
+            .filter(|n| n.kind() == "modifiers")
+            .flat_map(named_children)
+            .filter(|n| n.kind() == "annotation")
+            .collect();
+        for annotation in annotations {
+            let uses: Vec<Node> = named_children(annotation)
+                .filter(|n| matches!(n.kind(), "constructor_invocation" | "user_type"))
+                .collect();
+            for used in &uses {
+                let kind = if used.kind() == "user_type" {
+                    *used
+                } else {
+                    match named_children(*used).find(|n| n.kind() == "user_type") {
+                        Some(kind) => kind,
+                        None => continue,
+                    }
+                };
+                if !self.is_step(kind) {
+                    continue;
+                }
+                let arguments = named_children(*used).find(|n| n.kind() == "value_arguments");
+                let (texts, has_alias) = match arguments {
+                    Some(arguments) => self.texts(arguments),
+                    None => (
+                        vec![Expr::Unread("the annotation gives no text".into())],
+                        false,
+                    ),
+                };
+                let range = if uses.len() == 1 { annotation } else { *used };
+                self.facts.annotations.push(Annotation {
+                    scope: scope.to_vec(),
+                    texts,
+                    has_alias,
+                    range: self.range(range),
+                    function: self.range(function),
+                });
+            }
+        }
+    }
+
+    fn is_step(&self, kind: Node) -> bool {
+        let name: Vec<&str> = named_children(kind)
+            .filter(|n| n.kind() == "type_identifier")
+            .map(|n| self.source(n))
+            .collect();
+        match name.as_slice() {
+            [simple] => self.facts.imports.iter().any(|import| {
+                if import.all {
+                    *simple == "Step" && import.path == STEP[..3]
+                } else {
+                    import.path == STEP && import.name.as_deref() == Some(*simple)
+                }
+            }),
+            full => full == STEP,
+        }
+    }
+
+    /// The texts an annotation's arguments give, and whether they are
+    /// aliases.
+    fn texts(&self, arguments: Node) -> (Vec<Expr>, bool) {
+        let mut texts = Vec::new();
+        for argument in named_children(arguments).filter(|n| n.kind() == "value_argument") {
+            let parts: Vec<Node> = named_children(argument).collect();
+            let value = match parts.as_slice() {
+                [value] => *value,
+                [name, value] if self.source(*name) == "value" => *value,
+                _ => {
+                    texts.push(Expr::Unread(format!(
+                        "the argument {} is not read",
+                        self.source(argument)
+                    )));
+                    continue;
+                }
+            };
+            if value.kind() == "collection_literal" {
+                texts.extend(named_children(value).map(|text| self.expr(text)));
+            } else {
+                texts.push(self.expr(value));
+            }
+        }
+        if texts.is_empty() {
+            texts.push(Expr::Unread("the annotation gives no text".into()));
+        }
+        let has_alias = texts.len() > 1;
+        (texts, has_alias)
+    }
+
+    fn expr(&self, node: Node) -> Expr {
+        match node.kind() {
+            "string_literal" => self.string(node),
+            "additive_expression" => {
+                let operator = children(node).find(|child| !child.is_named());
+                let operands: Vec<Node> = named_children(node).collect();
+                match (operator.map(|o| self.source(o)), operands.as_slice()) {
+                    (Some("+"), [left, right]) => {
+                        Expr::Join(vec![self.expr(*left), self.expr(*right)])
+                    }
+                    _ => self.unread(node),
+                }
+            }
+            "parenthesized_expression" => match named_children(node).next() {
+                Some(inner) => self.expr(inner),
+                None => self.unread(node),
+            },
+            "simple_identifier" | "navigation_expression" => match self.name(node) {
+                Some(name) => Expr::Name(name),
+                None => self.unread(node),
+            },
+            _ => self.unread(node),
+        }
+    }
+
+    fn unread(&self, node: Node) -> Expr {
+        Expr::Unread(format!("{} is not a text it reads", self.source(node)))
+    }
+
+    /// A name such as `NAME` or `Texts.NAME`.
+    fn name(&self, node: Node) -> Option<Vec<String>> {
+        match node.kind() {
+            "simple_identifier" => Some(vec![self.source(node).to_string()]),
+            "navigation_expression" => {
+                let mut parts = named_children(node);
+                let mut name = self.name(parts.next()?)?;
+                let suffix = parts.next().filter(|n| n.kind() == "navigation_suffix")?;
+                let dot = children(suffix).find(|child| !child.is_named())?;
+                let member = named_children(suffix).find(|n| n.kind() == "simple_identifier")?;
+                if self.source(dot) != "." || parts.next().is_some() {
+                    return None;
+                }
+                name.push(self.source(member).to_string());
+                Some(name)
+            }
+            _ => None,
+        }
+    }
+
+    fn string(&self, node: Node) -> Expr {
+        let raw = self.source(node).starts_with("\"\"\"");
+        let mut parts = Vec::new();
+        for child in named_children(node) {
+            match child.kind() {
+                "string_content" if raw => parts.push(Expr::Text(self.source(child).to_string())),
+                "string_content" => match unescape(self.source(child)) {
+                    Some(text) => parts.push(Expr::Text(text)),
+                    None => {
+                        return Expr::Unread(format!(
+                            "{} has an escape it does not know",
+                            self.source(node)
+                        ));
+                    }
+                },
+                "interpolated_identifier" => {
+                    parts.push(Expr::Name(vec![self.source(child).to_string()]))
+                }
+                "interpolated_expression" => match named_children(child).next() {
+                    Some(inner) => parts.push(self.expr(inner)),
+                    None => return self.unread(node),
+                },
+                _ => return self.unread(node),
+            }
+        }
+        Expr::Join(parts)
+    }
+}
+
+/// The text of a part of a Kotlin string between quotes, its escapes
+/// replaced; `None` for an escape Kotlin does not have.
+fn unescape(source: &str) -> Option<String> {
+    let mut text = String::with_capacity(source.len());
+    let mut chars = source.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        text.push(match chars.next()? {
+            't' => '\t',
+            'b' => '\u{8}',
+            'n' => '\n',
+            'r' => '\r',
+            c @ ('\'' | '"' | '\\' | '$') => c,
+            'u' => {
+                let code: String = chars.by_ref().take(4).collect();
+                if code.len() != 4 {
+                    return None;
+                }
+                char::from_u32(u32::from_str_radix(&code, 16).ok()?)?
+            }
+            _ => return None,
+        });
+    }
+    Some(text)
+}
+
+fn children(node: Node) -> impl Iterator<Item = Node> {
+    (0..node.child_count()).filter_map(move |i| node.child(i))
+}
+
+fn named_children(node: Node) -> impl Iterator<Item = Node> {
+    (0..node.named_child_count()).filter_map(move |i| node.named_child(i))
+}
+
+/// Looks up the names the annotations use, in every source.
+fn resolve(files: &BTreeMap<PathBuf, Facts>) -> Steps {
+    let mut constants: HashMap<String, Vec<(&Facts, &Constant)>> = HashMap::new();
+    for facts in files.values() {
+        for constant in &facts.constants {
+            for name in &constant.names {
+                constants
+                    .entry(name.join("."))
+                    .or_default()
+                    .push((facts, constant));
+            }
+        }
+    }
+    let resolver = Resolver { constants };
+    let mut steps = Steps::default();
+    for (file, facts) in files {
+        for annotation in &facts.annotations {
+            let mut aliases = Vec::new();
+            let mut unread = None;
+            for text in &annotation.texts {
+                match resolver.text(facts, &annotation.scope, text, &mut Vec::new()) {
+                    Ok(text) => aliases.push(text),
+                    Err(why) => {
+                        unread.get_or_insert(why);
+                    }
+                }
+            }
+            if let Some(why) = unread {
+                steps
+                    .warnings
+                    .entry(file.clone())
+                    .or_default()
+                    .push(Warning {
+                        range: annotation.range,
+                        message: format!(
+                            "This step text cannot be read: {why}. Steps that use it will be shown \
+                         as undefined."
+                        ),
+                    });
+            }
+            for text in &aliases {
+                steps.entries.push(Entry {
+                    text: text.clone(),
+                    value: step_value(text),
+                    file: file.clone(),
+                    function: annotation.function,
+                    aliases: aliases.clone(),
+                    has_alias: annotation.has_alias,
+                });
+            }
+        }
+    }
+    steps
+}
+
+struct Resolver<'a> {
+    constants: HashMap<String, Vec<(&'a Facts, &'a Constant)>>,
+}
+
+impl<'a> Resolver<'a> {
+    /// The text `expr` gives, written in `facts` inside `scope`; else why it
+    /// cannot be read. `visiting` holds the constants being read, to find
+    /// one that is defined through itself.
+    fn text(
+        &self,
+        facts: &'a Facts,
+        scope: &[String],
+        expr: &Expr,
+        visiting: &mut Vec<String>,
+    ) -> Result<String, String> {
+        match expr {
+            Expr::Text(text) => Ok(text.clone()),
+            Expr::Join(parts) => parts
+                .iter()
+                .map(|part| self.text(facts, scope, part, visiting))
+                .collect(),
+            Expr::Unread(why) => Err(why.clone()),
+            Expr::Name(name) => {
+                let written = name.join(".");
+                let (full, found) = self.find(facts, scope, name).ok_or_else(|| {
+                    format!("{written} is not a const val of this project's Kotlin files")
+                })?;
+                let [(home, constant)] = found[..] else {
+                    return Err(format!("{written} is declared more than once"));
+                };
+                if visiting.contains(&full) {
+                    return Err(format!("{written} is defined through itself"));
+                }
+                visiting.push(full);
+                let text = self.text(home, &constant.scope, &constant.value, visiting);
+                visiting.pop();
+                text
+            }
+        }
+    }
+
+    /// The constants a name written in `facts` inside `scope` refers to, by
+    /// Kotlin's order: the enclosing classes and objects, then the file's
+    /// imports, its package, its imports of whole packages, and last the
+    /// name taken as a full name. Gives the full name found.
+    fn find(
+        &self,
+        facts: &Facts,
+        scope: &[String],
+        name: &[String],
+    ) -> Option<(String, &[(&'a Facts, &'a Constant)])> {
+        let (first, rest) = name.split_first()?;
+        let mut candidates: Vec<Vec<String>> = Vec::new();
+        for depth in (1..=scope.len()).rev() {
+            candidates.push([&facts.package[..], &scope[..depth], name].concat());
+        }
+        for import in &facts.imports {
+            if !import.all && import.name.as_ref() == Some(first) {
+                candidates.push([&import.path[..], rest].concat());
+            }
+        }
+        candidates.push([&facts.package[..], name].concat());
+        for import in facts.imports.iter().filter(|import| import.all) {
+            candidates.push([&import.path[..], name].concat());
+        }
+        candidates.push(name.to_vec());
+        candidates.into_iter().find_map(|candidate| {
+            let full = candidate.join(".");
+            let found = self.constants.get(&full)?;
+            Some((full, found.as_slice()))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index(files: &[(&str, &str)]) -> (tempfile::TempDir, Index) {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        for (path, text) in files {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let index = Index::scan(root.path());
+        (root, index)
+    }
+
+    fn texts(index: &mut Index) -> Vec<String> {
+        let mut texts: Vec<String> = index
+            .steps()
+            .entries
+            .iter()
+            .map(|e| e.text.clone())
+            .collect();
+        texts.sort();
+        texts
+    }
+
+    fn messages(index: &mut Index) -> Vec<String> {
+        index
+            .steps()
+            .warnings
+            .values()
+            .flatten()
+            .map(|warning| warning.message.clone())
+            .collect()
+    }
+
+    const HEAD: &str = "package example\n\nimport com.thoughtworks.gauge.Step\n\n";
+
+    fn one(body: &str) -> (tempfile::TempDir, Index) {
+        index(&[("src/test/kotlin/example/Steps.kt", &format!("{HEAD}{body}"))])
+    }
+
+    #[test]
+    fn a_step_text_in_a_string_or_a_raw_string() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"A plain <text>\")\n    fun a(text: String) {}\n\n    \
+             @Step(\"\"\"A raw \\n string\"\"\")\n    fun b() {}\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["A plain <text>", "A raw \\n string"]);
+        assert!(messages(&mut index).is_empty());
+    }
+
+    #[test]
+    fn escapes_in_a_string_are_read_as_kotlin_reads_them() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"Say \\\"hi\\\" for \\$5 \\u00e9\")\n    fun a() {}\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["Say \"hi\" for $5 \u{e9}"]);
+    }
+
+    #[test]
+    fn literals_joined_with_plus() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"Joined \" + (\"from \" + \"three\"))\n    fun a() {}\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["Joined from three"]);
+    }
+
+    #[test]
+    fn aliases_as_arguments_and_in_value() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"First\", \"Second\")\n    fun a() {}\n\n    \
+             @Step(value = [\"Third\", \"Fourth\"])\n    fun b() {}\n\n    \
+             @Step(value = \"Fifth\")\n    fun c() {}\n}\n",
+        );
+        assert_eq!(
+            texts(&mut index),
+            ["Fifth", "First", "Fourth", "Second", "Third"]
+        );
+        let steps = index.steps();
+        let first = steps.named("First").next().unwrap();
+        assert!(first.has_alias);
+        assert_eq!(first.aliases, ["First", "Second"]);
+        assert!(!steps.named("Fifth").next().unwrap().has_alias);
+    }
+
+    #[test]
+    fn constants_at_top_level_in_an_object_and_in_a_companion() {
+        let (_root, mut index) = one("const val TOP = \"From the top\"\n\
+             object Texts {\n    const val IN_OBJECT = \"From an object\"\n}\n\
+             class Steps {\n    companion object {\n        const val IN_COMPANION = \"From a companion\"\n    }\n\n    \
+             @Step(TOP)\n    fun a() {}\n\n    @Step(Texts.IN_OBJECT)\n    fun b() {}\n\n    \
+             @Step(IN_COMPANION)\n    fun c() {}\n\n    @Step(Steps.Companion.IN_COMPANION + \" again\")\n    fun d() {}\n}\n");
+        assert_eq!(
+            texts(&mut index),
+            [
+                "From a companion",
+                "From a companion again",
+                "From an object",
+                "From the top"
+            ]
+        );
+        assert!(messages(&mut index).is_empty());
+    }
+
+    #[test]
+    fn a_constant_of_another_file_and_package_through_its_import() {
+        let (_root, mut index) = index(&[
+            (
+                "src/test/kotlin/example/texts/Texts.kt",
+                "package example.texts\n\nobject OtherTexts {\n    const val ELSEWHERE = \"From another file\"\n}\n\nconst val GREETING = \"Greet\"\n",
+            ),
+            (
+                "src/test/kotlin/example/Steps.kt",
+                &format!(
+                    "{HEAD}import example.texts.OtherTexts\nimport example.texts.*\n\nclass Steps {{\n    \
+                     @Step(OtherTexts.ELSEWHERE)\n    fun a() {{}}\n\n    \
+                     @Step(GREETING + \" <name> joined\")\n    fun b(name: String) {{}}\n\n    \
+                     @Step(\"$GREETING <name> in a template, ${{OtherTexts.ELSEWHERE}}\")\n    fun c(name: String) {{}}\n\n    \
+                     @Step(example.texts.GREETING + \" by its full name\")\n    fun d() {{}}\n}}\n"
+                ),
+            ),
+        ]);
+        assert_eq!(
+            texts(&mut index),
+            [
+                "From another file",
+                "Greet <name> in a template, From another file",
+                "Greet <name> joined",
+                "Greet by its full name"
+            ]
+        );
+        assert!(messages(&mut index).is_empty());
+    }
+
+    #[test]
+    fn a_constant_made_of_other_constants() {
+        let (_root, mut index) = one(
+            "const val A = \"Made \" + B\nconst val B = \"of ${C}\"\nconst val C = \"parts\"\n\
+             class Steps {\n    @Step(A)\n    fun a() {}\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["Made of parts"]);
+    }
+
+    #[test]
+    fn the_annotation_by_full_name_import_alias_star_import_and_in_brackets() {
+        let (_root, mut index) = index(&[
+            (
+                "src/test/kotlin/a/A.kt",
+                "package a\n\nimport com.thoughtworks.gauge.Step as GaugeStep\n\nclass A {\n    \
+                 @com.thoughtworks.gauge.Step(\"Full name\")\n    fun a() {}\n\n    \
+                 @GaugeStep(\"Import alias\")\n    fun b() {}\n}\n",
+            ),
+            (
+                "src/test/kotlin/b/B.kt",
+                "package b\n\nimport com.thoughtworks.gauge.*\n\nclass B {\n    \
+                 @[Deprecated(\"x\") Step(\"In brackets\")]\n    fun a() {}\n\n    @Step(\"Star import\")\n    fun b() {}\n}\n",
+            ),
+        ]);
+        assert_eq!(
+            texts(&mut index),
+            ["Full name", "Import alias", "In brackets", "Star import"]
+        );
+    }
+
+    #[test]
+    fn a_step_annotation_of_another_library_is_not_gauge_s() {
+        let (_root, mut index) = index(&[(
+            "src/test/kotlin/a/A.kt",
+            "package a\n\nimport io.cucumber.java.en.Step\n\nclass A {\n    @Step(\"Not Gauge\")\n    fun a() {}\n}\n",
+        )]);
+        assert!(texts(&mut index).is_empty());
+        assert!(messages(&mut index).is_empty());
+    }
+
+    #[test]
+    fn functions_in_an_object_and_at_top_level() {
+        let (_root, mut index) = one(
+            "object InObject {\n    @Step(\"In an object\")\n    fun a() {}\n}\n\n\
+             @Step(\"At top level\")\nfun atTopLevel() {\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["At top level", "In an object"]);
+        let steps = index.steps();
+        let top = steps.named("At top level").next().unwrap();
+        // HEAD is four lines; the function starts at its annotation.
+        assert_eq!(
+            top.function.start,
+            Position {
+                line: 9,
+                character: 0
+            }
+        );
+        assert_eq!(
+            top.function.end,
+            Position {
+                line: 11,
+                character: 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_read_gets_a_warning_on_its_annotation() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(JavaTexts.FROM_JAVA)\n    fun a() {}\n\n    \
+             @Step(\"Number \" + 1)\n    fun b() {}\n\n    @Step(\"Kept\", text())\n    fun c() {}\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["Kept"]);
+        let warnings: Vec<(usize, String)> = index
+            .steps()
+            .warnings
+            .values()
+            .flatten()
+            .map(|warning| (warning.range.start.line, warning.message.clone()))
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                (
+                    5,
+                    "This step text cannot be read: JavaTexts.FROM_JAVA is not a const val of \
+                     this project's Kotlin files. Steps that use it will be shown as undefined."
+                        .to_string()
+                ),
+                (
+                    8,
+                    "This step text cannot be read: 1 is not a text it reads. Steps that use it \
+                     will be shown as undefined."
+                        .to_string()
+                ),
+                (
+                    11,
+                    "This step text cannot be read: text() is not a text it reads. Steps that \
+                     use it will be shown as undefined."
+                        .to_string()
+                ),
+            ]
+        );
+        let range = index.steps().warnings.values().next().unwrap()[0].range;
+        assert_eq!(
+            range.start,
+            Position {
+                line: 5,
+                character: 4
+            }
+        );
+        assert_eq!(
+            range.end,
+            Position {
+                line: 5,
+                character: 30
+            }
+        );
+    }
+
+    #[test]
+    fn a_constant_defined_through_itself_is_not_read() {
+        let (_root, mut index) = one(
+            "const val A = B\nconst val B = A\nclass Steps {\n    @Step(A)\n    fun a() {}\n}\n",
+        );
+        assert!(texts(&mut index).is_empty());
+        assert_eq!(
+            messages(&mut index),
+            [
+                "This step text cannot be read: A is defined through itself. Steps that use it \
+              will be shown as undefined."
+            ]
+        );
+    }
+
+    #[test]
+    fn positions_count_utf16_code_units() {
+        let (_root, mut index) =
+            one("class Steps {\n    /* \u{1f600} */ @Step(\"Emoji before\")\n    fun a() {}\n}\n");
+        let entry = index.steps().entries[0].clone();
+        // The emoji is two UTF-16 code units and four bytes.
+        assert_eq!(
+            entry.function.start,
+            Position {
+                line: 5,
+                character: 13
+            }
+        );
+    }
+
+    #[test]
+    fn the_step_value_names_parameters_with_braces() {
+        assert_eq!(
+            step_value("The word <word> has <count> vowels."),
+            "The word {} has {} vowels."
+        );
+        assert_eq!(step_value("No <closing"), "No <closing");
+        assert_eq!(step_value("A <b\nc> d"), "A <b\nc> d");
+        assert_eq!(step_value("<a><b>"), "{}{}");
+    }
+
+    #[test]
+    fn sources_are_kotlin_files_outside_hidden_folders_and_build_outputs() {
+        let step = |text: &str| format!("{HEAD}class S {{ @Step(\"{text}\") fun a() {{}} }}\n");
+        let (root, mut index) = index(&[
+            ("src/test/kotlin/A.kt", &step("Test source")),
+            ("src/main/kotlin/B.kt", &step("Main source")),
+            (
+                "module/src/test/kotlin/out/C.kt",
+                &step("A package named out"),
+            ),
+            ("build/generated/D.kt", &step("Generated")),
+            ("target/E.kt", &step("Built")),
+            (".idea/F.kt", &step("Hidden")),
+            ("src/test/kotlin/G.kts", &step("Script")),
+        ]);
+        assert_eq!(
+            texts(&mut index),
+            ["A package named out", "Main source", "Test source"]
+        );
+        let mut taken = |path: &Path| {
+            index.read(path, "");
+            index.has(path)
+        };
+        assert!(taken(&root.path().join("src/X.kt")));
+        assert!(!taken(&root.path().join("build/X.kt")));
+        assert!(!taken(&root.path().join("X.kts")));
+        assert!(!taken(Path::new("/elsewhere/X.kt")));
+    }
+
+    #[test]
+    fn the_editor_s_text_replaces_the_file_s_until_it_is_loaded_again() {
+        let (root, mut index) = one("class Steps {\n    @Step(\"On disk\")\n    fun a() {}\n}\n");
+        let path = root.path().join("src/test/kotlin/example/Steps.kt");
+        index.read(
+            &path,
+            &format!("{HEAD}class Steps {{\n    @Step(\"Unsaved\")\n    fun a() {{}}\n}}\n"),
+        );
+        assert_eq!(texts(&mut index), ["Unsaved"]);
+        index.load(&path);
+        assert_eq!(texts(&mut index), ["On disk"]);
+        fs::remove_file(&path).unwrap();
+        index.load(&path);
+        assert!(texts(&mut index).is_empty());
+        assert!(!index.has(&path));
+    }
+
+    #[test]
+    fn a_source_named_through_a_link_to_the_project_is_the_same_source() {
+        let (root, mut index) = one("class Steps {\n    @Step(\"On disk\")\n    fun a() {}\n}\n");
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("project");
+        std::os::unix::fs::symlink(root.path(), &link).unwrap();
+        let through_link = link.join("src/test/kotlin/example/Steps.kt");
+        index.read(
+            &through_link,
+            &format!("{HEAD}class Steps {{\n    @Step(\"Unsaved\")\n    fun a() {{}}\n}}\n"),
+        );
+        assert_eq!(texts(&mut index), ["Unsaved"]);
+        assert!(index.has(&through_link));
+        assert_eq!(index.steps_in(&through_link).len(), 1);
+        assert_eq!(
+            index.steps().entries[0].file,
+            root.path().join("src/test/kotlin/example/Steps.kt")
+        );
+    }
+
+    #[test]
+    fn a_half_typed_statement_keeps_the_functions_around_it() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"Kept\")\n    fun a() {\n        val x =\n    }\n\n    \
+             @Step(\"Also kept\")\n    fun c() {}\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["Also kept", "Kept"]);
+    }
+}

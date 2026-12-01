@@ -718,7 +718,8 @@ fn a_project_whose_daemon_stops_at_once_printing_nothing_is_shown_to_zed() {
         format!(
             "Gauge stopped before it started: `gauge daemon --lsp` exited with code 1 in `{}`. \
              Its log, `logs/lsp.log` in that folder, may say why.",
-            project.canonicalize().unwrap().display()
+            // As Zed names it, links and all.
+            project.display()
         )
     );
     assert!(editor.leave().success());

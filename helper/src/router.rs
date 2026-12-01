@@ -424,6 +424,9 @@ impl Router {
                 .arg("lsp")
                 .args(gauge.flat_map(|gauge| ["--gauge".as_ref(), gauge.as_os_str()]))
                 .current_dir(&folder)
+                // The folder as Zed names it, which the helper takes as its
+                // project's (see `lsp`).
+                .env("PWD", &folder)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -758,7 +761,7 @@ fn project_of(root: &Path, document: &Path) -> Option<PathBuf> {
 }
 
 /// The path of a `file:` URI.
-fn path_of(uri: &str) -> Option<PathBuf> {
+pub fn path_of(uri: &str) -> Option<PathBuf> {
     let mut rest = uri.strip_prefix("file://")?.as_bytes();
     let mut bytes = Vec::with_capacity(rest.len());
     while let Some((&byte, after)) = rest.split_first() {
@@ -781,7 +784,7 @@ fn path_of(uri: &str) -> Option<PathBuf> {
 }
 
 /// The `file:` URI of a path.
-fn uri_of(path: &Path) -> String {
+pub fn uri_of(path: &Path) -> String {
     let mut uri = String::from("file://");
     for &byte in path.as_os_str().as_bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {

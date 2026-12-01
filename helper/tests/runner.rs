@@ -1,0 +1,261 @@
+//! The `runner` command as Gauge's daemon runs it: started with the
+//! project's folder in GAUGE_PROJECT_ROOT, it says its port and answers
+//! over gRPC.
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[allow(dead_code, clippy::all, clippy::pedantic)]
+mod gauge_messages {
+    tonic::include_proto!("gauge.messages");
+}
+
+use gauge_messages::cache_file_request::FileStatus;
+use gauge_messages::runner_client::RunnerClient;
+use gauge_messages::step_validate_response::ErrorType;
+use gauge_messages::{
+    CacheFileRequest, Empty, KillProcessRequest, ProtoStepValue, StepNameRequest, StepNamesRequest,
+    StepPositionsRequest, StepValidateRequest,
+};
+use tonic::transport::Channel;
+
+const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
+
+const STEPS: &str = "package example\n\nimport com.thoughtworks.gauge.Step\n\n\
+                     const val GREETING = \"Greet\"\n\nclass Steps {\n    \
+                     @Step(\"$GREETING <name>\", \"Hello <name>\")\n    fun greet(name: String) {\n    }\n\n    \
+                     @Step(\"Twice\")\n    fun once() {\n    }\n\n    @Step(\"Twice\")\n    fun again() {\n    }\n}\n";
+
+fn project(dir: &Path) -> PathBuf {
+    let project = dir.join("project");
+    fs::create_dir_all(project.join("src/test/kotlin/example")).unwrap();
+    fs::write(project.join("src/test/kotlin/example/Steps.kt"), STEPS).unwrap();
+    project
+}
+
+/// Starts `command`, which runs the runner, and reads the port it says.
+fn start(command: &mut Command, project: &Path) -> (Child, u16) {
+    let mut child = command
+        .env("GAUGE_PROJECT_ROOT", project)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let port = line
+        .trim()
+        .strip_prefix("Listening on port:")
+        .unwrap_or_else(|| panic!("not a port: {line:?}"))
+        .parse()
+        .unwrap();
+    (child, port)
+}
+
+async fn connect(port: u16) -> RunnerClient<Channel> {
+    RunnerClient::connect(format!("http://127.0.0.1:{port}"))
+        .await
+        .unwrap()
+}
+
+fn validate(text: &str) -> StepValidateRequest {
+    StepValidateRequest {
+        step_text: text.into(),
+        number_of_parameters: 0,
+        step_value: Some(ProtoStepValue {
+            step_value: text.into(),
+            parameterized_step_value: text.into(),
+            parameters: Vec::new(),
+        }),
+    }
+}
+
+fn exits_within(child: &mut Child, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+#[tokio::test]
+async fn answers_the_daemon_s_questions_from_the_kotlin_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let file = project.join("src/test/kotlin/example/Steps.kt");
+    let (mut child, port) = start(Command::new(HELPER).arg("runner"), &project);
+    let mut runner = connect(port).await;
+
+    let found = runner
+        .validate_step(validate("Greet {}"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(found.is_valid);
+    let missing = runner
+        .validate_step(validate("Nobody"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!missing.is_valid);
+    assert_eq!(
+        missing.error_type,
+        i32::from(ErrorType::StepImplementationNotFound)
+    );
+    assert!(
+        missing.suggestion.contains("fun nobody()"),
+        "{}",
+        missing.suggestion
+    );
+    let twice = runner
+        .validate_step(validate("Twice"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        twice.error_type,
+        i32::from(ErrorType::DuplicateStepImplementation)
+    );
+
+    let mut names = runner
+        .get_step_names(StepNamesRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .steps;
+    names.sort();
+    assert_eq!(names, ["Greet <name>", "Hello <name>", "Twice", "Twice"]);
+
+    let name = runner
+        .get_step_name(StepNameRequest {
+            step_value: "Hello {}".into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(name.is_step_present && name.has_alias);
+    assert_eq!(name.step_name, ["Greet <name>", "Hello <name>"]);
+    assert_eq!(Path::new(&name.file_name), file);
+    let span = name.span.unwrap();
+    assert_eq!(
+        (span.start, span.start_char, span.end, span.end_char),
+        (8, 4, 10, 5)
+    );
+
+    let positions = runner
+        .get_step_positions(StepPositionsRequest {
+            file_path: file.to_string_lossy().into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(positions.step_positions.len(), 4);
+
+    let files = runner
+        .get_implementation_files(Empty {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(files.implementation_file_paths, [file.to_string_lossy()]);
+    let patterns = runner
+        .get_glob_patterns(Empty {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        patterns.glob_patterns,
+        [project.join("**/*.kt").to_string_lossy()]
+    );
+
+    // The editor's unsaved text, then the file on disk again once closed.
+    let unsaved = STEPS.replace(
+        "@Step(\"Twice\")\n    fun again",
+        "@Step(\"Unsaved\")\n    fun again",
+    );
+    runner
+        .cache_file(CacheFileRequest {
+            content: unsaved,
+            file_path: file.to_string_lossy().into(),
+            is_closed: false,
+            status: FileStatus::Changed.into(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        runner
+            .validate_step(validate("Unsaved"))
+            .await
+            .unwrap()
+            .into_inner()
+            .is_valid
+    );
+    assert!(
+        runner
+            .validate_step(validate("Twice"))
+            .await
+            .unwrap()
+            .into_inner()
+            .is_valid
+    );
+    runner
+        .cache_file(CacheFileRequest {
+            content: String::new(),
+            file_path: file.to_string_lossy().into(),
+            is_closed: false,
+            status: FileStatus::Closed.into(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        !runner
+            .validate_step(validate("Unsaved"))
+            .await
+            .unwrap()
+            .into_inner()
+            .is_valid
+    );
+
+    runner.kill(KillProcessRequest {}).await.unwrap();
+    assert!(exits_within(&mut child, Duration::from_secs(5)));
+}
+
+#[test]
+fn exits_when_the_process_that_started_it_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    // A shell that waits for the runner, standing in for the daemon.
+    let (mut shell, _) = start(
+        Command::new("/bin/sh").args(["-c", "\"$0\" runner; :", HELPER]),
+        &project,
+    );
+    let children = Command::new("pgrep")
+        .args(["-P", &shell.id().to_string()])
+        .output()
+        .unwrap();
+    let runner = String::from_utf8(children.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(!runner.is_empty());
+    shell.kill().unwrap();
+    shell.wait().unwrap();
+    let running = || {
+        Command::new("kill")
+            .args(["-0", &runner])
+            .status()
+            .unwrap()
+            .success()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!running(), "the runner {runner} still runs");
+}

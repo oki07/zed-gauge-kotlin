@@ -10,7 +10,10 @@ snippets = ["snippets/gauge specification.json", "snippets/gauge concept.json"]
 
 [language_servers.gauge]
 name = "Gauge"
-languages = ["Gauge Specification", "Gauge Concept"]
+# Kotlin, from Zed's Kotlin extension: the helper reads the step
+# implementations as they are typed, and warns about step texts it cannot
+# read.
+languages = ["Gauge Specification", "Gauge Concept", "Kotlin"]
 
 [grammars.gauge]
 repository = "https://github.com/oki07/tree-sitter-gauge"

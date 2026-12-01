@@ -8,7 +8,9 @@ languages, "Gauge Specification" and "Gauge Concept", and starts Gauge's
 language server (`gauge daemon --lsp`) for them through a small native
 helper, `gauge-kotlin-helper`: one daemon per Gauge project, in the
 project's folder, stopped together with the runner it started when Zed
-closes the project. If the daemon stops while the project is open, the
+closes the project. The helper is also that runner: it tells Gauge which
+steps the project's Kotlin code implements
+([below](#kotlin-step-implementations)). If the daemon stops while the project is open, the
 helper starts it again with the files you have open, unsaved changes
 included. If the daemon it started again stops right away on those same
 files, as Gauge does on some half-typed text, the helper waits until you
@@ -78,9 +80,68 @@ as a repository that keeps its Gauge tests in a folder of their own:
   when you save a change to it, for example after filling in a new, empty
   one.
 
-This extension covers specifications and concepts. Zed colours and checks
-the Kotlin files that implement the steps with its own Kotlin extension;
-Zed offers to install it the first time a `.kt` file opens.
+This extension covers specifications and concepts, and reads the Kotlin
+files that implement the steps. Zed colours and checks those files with
+its own Kotlin extension, which this one needs; Zed offers to install it
+the first time a `.kt` file opens.
+
+## Kotlin step implementations
+
+Gauge learns which steps are implemented, and where, from the language
+runner of the project's language. A Gauge project with Kotlin steps is a
+Java project to Gauge (`"Language": "java"` in `manifest.json`), and
+Gauge's Java runner reads Java sources only. So the helper starts Gauge's
+daemon with a Gauge home of its own, in your system's folder for
+temporary files: your Gauge configuration and plugins, linked, with the
+helper itself in place of the Java runner. It reads the project's Kotlin
+sources and answers Gauge's questions about them. Only the daemon uses
+it: specifications run with `gauge run` and Gauge's Java runner, as
+before. A step function's Kotlin is not compiled for this, so the steps
+are known as you type them, before you save.
+
+The sources read are the `.kt` files in the project's folder and below,
+apart from hidden folders and, outside a `src` folder, the folders a
+build writes (`build`, `target`, `out`, `node_modules`): the usual Maven
+and Gradle layouts, `src/test/kotlin` and `src/main/kotlin`, of the
+project and of modules below it.
+
+A function is a step's implementation when it is annotated with Gauge's
+`@Step`: written `@Step` with `import com.thoughtworks.gauge.Step` (or
+`import com.thoughtworks.gauge.*`), under another name through
+`import com.thoughtworks.gauge.Step as ...`, by its full name
+`@com.thoughtworks.gauge.Step`, or inside `@[...]`. It may be in any
+class or object, or at top level; whether Gauge's Java runner can run it
+is for `gauge run` to say. The annotation's text is read when it is:
+
+- a string, `"..."`, or a raw string, `"""..."""`;
+- several texts, which are aliases: `@Step("...", "...")` or
+  `@Step(value = ["...", "..."])`;
+- texts joined with `+`;
+- a `const val` of the project's Kotlin sources, at top level, in an
+  object or in a companion object, in the same file or another: alone,
+  joined with `+`, or in a string template, `"$NAME ..."` or
+  `"${Texts.NAME} ..."`.
+
+A text written any other way, such as a constant of a Java file or a
+function call, is not guessed at. The annotation gets a warning in the
+Kotlin file, also when the file is not open, that says which part cannot
+be read, for example
+
+> This step text cannot be read: JavaTexts.FROM_JAVA is not a const val
+> of this project's Kotlin files. Steps that use it will be shown as
+> undefined.
+
+and the steps that use that text are shown as undefined in the
+specifications. The diagnostics view lists both.
+
+A step without an implementation is underlined as an error; its
+diagnostic carries a Kotlin function to start from. Renaming a step does
+not change Kotlin files yet: Gauge's rename stops with an error that says
+so, and nothing is changed.
+
+Zed asks the helper about Kotlin files as it asks about specifications
+(completion, code actions, formatting); the helper answers that it has
+nothing to give, so these come from Zed's Kotlin extension alone.
 
 ## Where Gauge's tools are found
 
@@ -89,32 +150,18 @@ directory, as an interactive shell, and reads its environment, also when
 Zed is started from the Dock; a project opened with the `zed` command
 uses that terminal's environment instead. The extension starts the helper
 with this environment, and the helper starts `gauge daemon --lsp` with it,
-so Gauge and the Java runner it starts find their tools there:
+so Gauge finds its tools there:
 
 - `gauge-kotlin-helper`: on the `PATH`.
 - `gauge`: the executable named in Zed's settings, else `gauge` on the
   `PATH` (see below).
-- Java: the JDK in `gauge_java_home` (a property in the project's
-  `env/default/java.properties`), else in `JAVA_HOME`, else `java` on the
-  `PATH`.
-- The build tool, which the Java runner runs when it starts, to check that
-  the project's `gauge-java` dependency matches the installed runner: for
-  a Maven project (`pom.xml`), `mvn` on the `PATH`; for a Gradle project
-  with `build.gradle`, the project's `gradlew`, else `gradle` on the
-  `PATH`. Nothing runs Gradle in a project that has only
-  `build.gradle.kts`.
 
 Tools that set these per directory, such as mise, asdf or direnv, work
-when your shell's startup files activate them.
-
-If Java or the build tool is missing, Gauge still starts, and its own
-log, `logs/lsp.log` in the project, says what the Java runner could not
-find, for example
-`exec: "mvn": executable file not found in $PATH` or
-`Unable to locate a Java Runtime`. Set it up in your shell's startup
-files until a new terminal finds it in the project directory (or, for
-Java, set `gauge_java_home`), then quit and reopen Zed: Zed reads the
-environment when it opens the project.
+when your shell's startup files activate them. Gauge's daemon starts the
+helper as its runner (see above), not Gauge's Java runner, so neither
+Java nor the build tool is needed for what Zed shows; they are needed to
+run specifications. After changing your shell's startup files, quit and
+reopen Zed: Zed reads the environment when it opens the project.
 
 ### The Gauge executable
 
@@ -239,6 +286,11 @@ in the opened folder, which says when it started the project's own
 helper and what it gave Zed, and the project's own helper, which runs
 the daemon and logs the messages.
 
+The helper that serves as Gauge's runner logs to the same file, with its
+own process id: how many Kotlin files and step texts it read at the
+start, and each of the daemon's questions with its answer, such as
+`runner: GetStepName "The word {} has {} vowels.": ... (answered in 0 ms)`.
+
 When the log reaches 10 MB, the helper renames it to
 `gauge-kotlin-helper.log.old`, replacing the one renamed before, and
 starts a new one, so the two never hold more than 20 MB.
@@ -309,4 +361,9 @@ and a dark one for example, an entry of its own.
 
 - `extension.toml`, `languages/` and `src/` are the extension, compiled by
   Zed for `wasm32-wasip2`: `cargo build --release --target wasm32-wasip2`.
-- `helper/` is the helper: `cd helper && cargo test`.
+- `helper/` is the helper: `cd helper && cargo test`. Gauge's protocol
+  between its daemon and a language runner is generated at build time
+  from `helper/proto/`, copied from
+  [gauge-proto](https://github.com/getgauge/gauge-proto) (Apache License
+  2.0, `helper/proto/LICENSE`), by a protobuf compiler written in Rust:
+  no `protoc` is needed.

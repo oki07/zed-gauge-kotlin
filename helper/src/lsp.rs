@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::daemon::{self, Daemon, Versions};
+use crate::gauge_home::GaugeHome;
+use crate::kotlin_files::{self, KotlinFiles};
 use crate::log::Log;
 use crate::session::{REPLAY_INITIALIZE_ID, Session};
 use crate::version;
@@ -105,7 +107,7 @@ enum Event {
 /// or `gauge` on PATH when they name none.
 pub fn run(gauge: Option<PathBuf>) -> ExitCode {
     let gauge = gauge.as_deref();
-    let project = match std::env::current_dir() {
+    let project = match working_directory() {
         Ok(dir) => dir,
         Err(error) => {
             eprintln!("gauge-kotlin-helper: cannot read the current directory: {error}");
@@ -118,6 +120,27 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         env!("CARGO_PKG_VERSION"),
         project.display()
     ));
+    // Kept until the helper exits, for every daemon it starts.
+    let gauge_home = match GaugeHome::make() {
+        Ok(home) => {
+            log.line(&format!(
+                "the daemon's Gauge home, which names this helper as the Java runner: {}",
+                home.path().display()
+            ));
+            Some(home)
+        }
+        Err(error) => {
+            let message = format!(
+                "cannot make the daemon's Gauge home: {error}; Gauge's Java runner is used, \
+                 which finds no Kotlin step"
+            );
+            log.line(&message);
+            eprintln!("gauge-kotlin-helper: {message}");
+            None
+        }
+    };
+    let gauge_home = gauge_home.as_ref().map(GaugeHome::path);
+    let kotlin = KotlinFiles::start(project.clone(), log.clone());
 
     let (events, from_editor_and_gauge) = mpsc::channel();
     let asked = format!(
@@ -146,9 +169,8 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         editor: editor_of(&first.body),
         gauge: version,
     };
-    // Only this thread writes to the editor.
-    let mut to_editor = io::stdout().lock();
-    let (daemon, to_daemon, from_daemon) = match start(gauge, &log) {
+    let mut to_editor = ToEditor::new(io::stdout());
+    let (daemon, to_daemon, from_daemon) = match start(gauge, gauge_home, &log) {
         Ok(started) => started,
         Err(message) => {
             log.line(&format!("zed -> helper {}", logged(&first.body)));
@@ -165,7 +187,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         }),
     });
     for message in std::iter::once(&first).chain(&early) {
-        pass_to_daemon(&shared, message, &log);
+        from_editor_one(&shared, &kotlin, &mut to_editor, message, &log);
     }
     // Shown once: not again when the daemon is started again.
     if let Some(message) = unsupported {
@@ -173,8 +195,9 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
     }
     thread::spawn({
         let shared = Arc::clone(&shared);
+        let to_editor = to_editor.clone();
         let log = log.clone();
-        move || from_editor(shared, from_editor_and_gauge, log)
+        move || from_editor(shared, kotlin, to_editor, from_editor_and_gauge, log)
     });
 
     let mut from_daemon = BufReader::new(from_daemon);
@@ -285,7 +308,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             }
             first = false;
             let answers = state.session.daemon_stopped();
-            let (daemon, mut input, output) = match start(gauge, &log) {
+            let (daemon, mut input, output) = match start(gauge, gauge_home, &log) {
                 Ok(started) => started,
                 Err(message) => {
                     show(&mut to_editor, &message, &log);
@@ -328,6 +351,19 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             (status, printed) = stopped(&shared, &log);
         }
     }
+}
+
+/// The current directory as the editor names it: `PWD`, which the editor's
+/// environment sets, when it is this directory through links, as Gauge
+/// takes it; else the directory with its links resolved. The editor names
+/// the project's documents in the same way.
+fn working_directory() -> io::Result<PathBuf> {
+    let resolved = std::env::current_dir()?;
+    let named = std::env::var_os("PWD")
+        .map(PathBuf::from)
+        .filter(|named| named.is_absolute())
+        .filter(|named| std::fs::canonicalize(named).ok() == std::fs::canonicalize(&resolved).ok());
+    Ok(named.unwrap_or(resolved))
 }
 
 /// Waits, with no daemon running, until the editor changes a document, as
@@ -391,8 +427,12 @@ fn stopped(shared: &Shared, log: &Log) -> (ExitStatus, String) {
 
 /// Starts the daemon, saying in the log what happened. When it cannot be
 /// started, gives what the user is to be told.
-fn start(gauge: Option<&Path>, log: &Log) -> Result<(Daemon, ChildStdin, ChildStdout), String> {
-    match Daemon::start(gauge) {
+fn start(
+    gauge: Option<&Path>,
+    gauge_home: Option<&Path>,
+    log: &Log,
+) -> Result<(Daemon, ChildStdin, ChildStdout), String> {
+    match Daemon::start(gauge, gauge_home) {
         Ok((daemon, input, output)) => {
             log.line(&format!("started gauge daemon --lsp, pid {}", daemon.id()));
             Ok((daemon, input, output))
@@ -515,10 +555,18 @@ fn show(to_editor: &mut impl Write, message: &str, log: &Log) {
 
 /// Passes the editor's messages to the daemon until the editor closes the
 /// connection, then lets the daemon go.
-fn from_editor(shared: Arc<Shared>, events: Receiver<Event>, log: Log) {
+fn from_editor(
+    shared: Arc<Shared>,
+    kotlin: Arc<KotlinFiles>,
+    mut to_editor: ToEditor,
+    events: Receiver<Event>,
+    log: Log,
+) {
     loop {
         match events.recv() {
-            Ok(Event::Editor(Some(message))) => pass_to_daemon(&shared, &message, &log),
+            Ok(Event::Editor(Some(message))) => {
+                from_editor_one(&shared, &kotlin, &mut to_editor, &message, &log);
+            }
             Ok(Event::Editor(None)) | Err(_) => break,
             // A version that came after its time limit.
             Ok(Event::Version(_)) => {}
@@ -534,6 +582,32 @@ fn from_editor(shared: Arc<Shared>, events: Receiver<Event>, log: Log) {
     // Closing the daemon's input asks it to exit.
     *lock(&shared.to_daemon) = None;
     let _ = grace.join();
+}
+
+/// Handles one of the editor's messages: answers a request about a Kotlin
+/// document itself, and passes anything else to the daemon. Notes what the
+/// message changes in the project's Kotlin files.
+fn from_editor_one(
+    shared: &Shared,
+    kotlin: &KotlinFiles,
+    to_editor: &mut ToEditor,
+    message: &Message,
+    log: &Log,
+) {
+    let Ok(value) = serde_json::from_slice::<Value>(&message.body) else {
+        pass_to_daemon(shared, message, log);
+        return;
+    };
+    match kotlin_files::answer(&value) {
+        Some(answer) => {
+            log.line(&format!("zed -> helper {}", logged(&message.body)));
+            if let Err(error) = send(to_editor, &answer, "helper -> zed", log) {
+                log.line(&format!("writing to the editor failed: {error}"));
+            }
+        }
+        None => pass_to_daemon(shared, message, log),
+    }
+    kotlin.note(&value, to_editor);
 }
 
 /// Passes one of the editor's messages to the daemon, and notes what it
@@ -688,8 +762,54 @@ fn bring_up(
     Ok(true)
 }
 
+/// The editor's input, shared by the helper's threads. Each message is
+/// written whole: what a thread writes is held until it flushes, and then
+/// written at once.
+pub struct ToEditor {
+    output: Arc<Mutex<Box<dyn Write + Send>>>,
+    held: Vec<u8>,
+}
+
+impl ToEditor {
+    pub fn new(output: impl Write + Send + 'static) -> ToEditor {
+        ToEditor {
+            output: Arc::new(Mutex::new(Box::new(output))),
+            held: Vec::new(),
+        }
+    }
+}
+
+impl Clone for ToEditor {
+    fn clone(&self) -> ToEditor {
+        ToEditor {
+            output: Arc::clone(&self.output),
+            held: Vec::new(),
+        }
+    }
+}
+
+impl Write for ToEditor {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.held.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut output = lock(&self.output);
+        let written = output.write_all(&self.held);
+        self.held.clear();
+        written?;
+        output.flush()
+    }
+}
+
 /// Writes a message the helper made itself, and logs it under `direction`.
-fn send(output: &mut impl Write, message: &Value, direction: &str, log: &Log) -> io::Result<()> {
+pub fn send(
+    output: &mut impl Write,
+    message: &Value,
+    direction: &str,
+    log: &Log,
+) -> io::Result<()> {
     let body = message.to_string().into_bytes();
     log.line(&format!("{direction} {}", logged(&body)));
     let header = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
