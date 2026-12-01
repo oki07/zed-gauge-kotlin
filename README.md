@@ -148,6 +148,16 @@ specification uses is not marked. Renaming a step does not change Kotlin
 files yet: Gauge's rename stops with an error that says so, and nothing
 is changed.
 
+A step with no text, such as the `* ` that Enter starts after a step, is
+underlined with Gauge's error "Step should not be blank". While a
+specification holds one, Gauge does not look up the implementations of
+its steps: its undefined steps, and those of the concepts that only it
+uses, lose their underline until the step has text or the line is gone
+(Enter on a bare `* ` removes it). In a concept that a specification
+uses, Gauge also reports the empty step as having no implementation, and
+Zed's hover and status bar show that message; the diagnostics view lists
+both.
+
 Step texts may hold any characters, such as Japanese, symbols or emoji,
 and are found, completed and underlined as English ones are. A step and
 its `@Step` text are compared character by character, as Gauge compares
