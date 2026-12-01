@@ -3,7 +3,11 @@
 //! Every message is passed on unchanged, byte for byte, and written to the
 //! log with its direction: whole up to [`LOGGED_BYTES`], cut there when it
 //! is longer. An answer of the daemon's is logged with the time the request
-//! waited for it.
+//! waited for it. The one exception is a completion on a line with
+//! characters outside ASCII, whose columns the editor and Gauge count in
+//! different units ([`columns`]): the daemon gets the request, and the
+//! editor the answer, in its own count. The log shows each as received and
+//! as passed on.
 //!
 //! When the daemon stops without the editor having asked it to, the helper
 //! answers the requests it left unanswered with an error, starts it again
@@ -38,6 +42,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::columns;
 use crate::daemon::{self, Daemon, Versions};
 use crate::gauge_home::{self, GaugeHome};
 use crate::kotlin_files::{self, KotlinFiles};
@@ -680,11 +685,11 @@ fn from_editor_one(
 fn pass_to_daemon(shared: &Shared, message: &Message, log: &Log) {
     log.line(&format!("zed -> gauge {}", logged(&message.body)));
     let mut to_daemon = lock(&shared.to_daemon);
-    let held = {
+    let (for_daemon, held) = {
         let mut state = lock(&shared.state);
         let changes = state.session.document_changes;
-        state.session.note_from_editor(&message.body);
-        if state.session.document_changes == changes {
+        let for_daemon = state.session.note_from_editor(&message.body);
+        let held = if state.session.document_changes == changes {
             None
         } else {
             // A change the helper waits for: the editor's next messages wait
@@ -694,12 +699,16 @@ fn pass_to_daemon(shared: &Shared, message: &Message, log: &Log) {
                 let _ = waiting.send(held);
                 holding
             })
-        }
+        };
+        (for_daemon, held)
     };
     if let Some(daemon) = to_daemon.as_mut() {
         // A daemon that has stopped takes nothing more; what this message
         // changed is replayed to the next one.
-        let _ = write_message(daemon, &message.header, &message.body);
+        let _ = match for_daemon {
+            Some(message) => send(daemon, &message, "helper -> gauge", log),
+            None => write_message(daemon, &message.header, &message.body),
+        };
     }
     drop(to_daemon);
     if let Some(holding) = held {
@@ -783,6 +792,18 @@ fn pass_on(
     log: &Log,
 ) -> io::Result<()> {
     let answered = lock(&shared.state).session.note_from_daemon(&message.body);
+    if let Some(request) = &answered
+        && let Some(line) = &request.line
+        && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
+    {
+        log.line(&format!(
+            "gauge -> helper {} (answered in {} ms)",
+            logged(&message.body),
+            request.waited().as_millis()
+        ));
+        columns::completion_answer(&mut answer, line);
+        return send(output, &answer, "helper -> zed", log);
+    }
     if let Some(request) = &answered
         && request.method == "textDocument/definition"
         && let Ok(answer) = serde_json::from_slice::<Value>(&message.body)

@@ -429,3 +429,113 @@ fn a_leading_tilde_in_the_settings_is_the_users_home() {
     );
     assert!(!project.join("~").exists());
 }
+
+/// `gauge daemon --lsp`, standing in, as Gauge counts columns: it answers
+/// initialize, and a completion with the range from the third byte of the
+/// line to the column it was asked at, as Gauge does at the end of a step
+/// line, and writes each message it gets to `received`.
+const COUNTING_GAUGE: &str = r#"#!/bin/sh
+[ "$1" = --version ] && exit 0
+answer() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"
+}
+length=0
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  case "$line" in
+    Content-Length:*) length=${line#Content-Length: } ;;
+    "")
+      body=$(dd bs=1 count="$length" 2>/dev/null)
+      printf '%s\n' "$body" >> received
+      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":([0-9]+).*/\1/p')
+      case "$body" in
+        *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
+        *'"method":"textDocument/completion"'*)
+          at=$(printf '%s' "$body" | sed -n -E 's/.*"character":([0-9]+).*/\1/p')
+          answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"step\",\"textEdit\":{\"range\":{\"start\":{\"line\":4,\"character\":2},\"end\":{\"line\":4,\"character\":$at}},\"newText\":\"step\"}}]}}" ;;
+      esac ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_completion_on_a_line_outside_ascii_is_counted_as_each_side_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), COUNTING_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: serde_json::Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    let mut answer = |id: u64| loop {
+        let message: serde_json::Value = serde_json::from_str(&read_frame(&mut output)).unwrap();
+        if message["id"] == id && message.get("method").is_none() {
+            return message;
+        }
+    };
+    let uri = format!("file://{}/specs/a.spec", project.display());
+    let completion = |id: u64, character: u64| {
+        serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/completion",
+                           "params": {"textDocument": {"uri": uri},
+                                      "position": {"line": 4, "character": character}}})
+    };
+    let range = |end: u64| serde_json::json!({"start": {"line": 4, "character": 2}, "end": {"line": 4, "character": end}});
+
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                            "params": {"capabilities": {}}}),
+    );
+    answer(0);
+    send(serde_json::json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    // `* `, two Japanese characters and an emoji: 6 code units, 12 bytes.
+    let text = "# A\n\n## B\n\n* \u{4ed5}\u{69d8}\u{1f4da}\n";
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "gauge specification", "version": 0, "text": text}}}),
+    );
+
+    send(completion(1, 6));
+    assert_eq!(
+        answer(1)["result"]["items"][0]["textEdit"]["range"],
+        range(6)
+    );
+    // After the first Japanese character, and inside the emoji, which is
+    // taken at its start.
+    send(completion(2, 3));
+    assert_eq!(
+        answer(2)["result"]["items"][0]["textEdit"]["range"],
+        range(3)
+    );
+    send(completion(3, 5));
+    assert_eq!(
+        answer(3)["result"]["items"][0]["textEdit"]["range"],
+        range(4)
+    );
+
+    let received = fs::read_to_string(project.join("received")).unwrap();
+    let asked: Vec<serde_json::Value> = received
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|message| message["method"] == "textDocument/completion")
+        .map(|message| message["params"]["position"]["character"].clone())
+        .collect();
+    assert_eq!(asked, [12, 5, 8]);
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+}

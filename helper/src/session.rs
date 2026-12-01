@@ -2,12 +2,15 @@
 //! after the last one stopped can be brought to where the editor left it:
 //! the editor's `initialize` and `initialized`, and every open document with
 //! its latest text. Also the editor's requests that the daemon has not
-//! answered yet, and since when they wait.
+//! answered yet, since when they wait, and for a completion, the line it is
+//! on, whose columns Gauge counts in another way (see [`columns`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+use crate::columns::{self, Line};
 
 /// The id of the `initialize` request the helper sends to a daemon it has
 /// started again. The editor's ids are its own; a string with the helper's
@@ -47,6 +50,9 @@ pub struct Request {
     id: Value,
     pub method: String,
     sent: Instant,
+    /// For a completion on a line where Gauge counts columns otherwise
+    /// than the editor, that line.
+    pub line: Option<Line>,
 }
 
 impl Request {
@@ -57,20 +63,30 @@ impl Request {
 
 impl Session {
     /// Takes note of a message from the editor on its way to the daemon.
-    pub fn note_from_editor(&mut self, body: &[u8]) {
-        let Ok(message) = serde_json::from_slice::<Value>(body) else {
-            return;
-        };
-        let Some(method) = message.get("method").and_then(Value::as_str) else {
-            return;
-        };
+    /// Gives the message as the daemon is to get it when that is not as the
+    /// editor sent it: a completion with its column counted as Gauge counts
+    /// it.
+    pub fn note_from_editor(&mut self, body: &[u8]) -> Option<Value> {
+        let message = serde_json::from_slice::<Value>(body).ok()?;
+        let method = message.get("method").and_then(Value::as_str)?;
+        let mut for_daemon = None;
         if let Some(id) = message.get("id") {
+            let mut line = None;
+            if method == "textDocument/completion"
+                && let Some((request, on)) = columns::completion_request(&message, |uri| {
+                    self.documents.get(uri)?.text.as_str()
+                })
+            {
+                for_daemon = Some(request);
+                line = Some(on);
+            }
             self.pending.insert(
                 id.to_string(),
                 Request {
                     id: id.clone(),
                     method: method.to_string(),
                     sent: Instant::now(),
+                    line,
                 },
             );
         }
@@ -123,6 +139,7 @@ impl Session {
             }
             _ => {}
         }
+        for_daemon
     }
 
     /// Takes note of a message from the daemon on its way to the editor, and
@@ -381,6 +398,48 @@ mod tests {
             send(&mut session, message);
             assert!(session.closing);
         }
+    }
+
+    #[test]
+    fn a_completion_on_a_line_outside_ascii_goes_to_the_daemon_in_bytes() {
+        let mut session = Session::default();
+        initialized(&mut session);
+        let line = "* \u{4ed5}\u{69d8}";
+        opened(
+            &mut session,
+            "file:///p/a.spec",
+            &format!("# A\n\n{line}\n* b\n"),
+        );
+        let completion = |id: u64, line: u64, character: u64| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": "file:///p/a.spec"},
+                "position": {"line": line, "character": character}}})
+        };
+
+        let sent = session.note_from_editor(completion(5, 2, 4).to_string().as_bytes());
+        assert_eq!(sent, Some(completion(5, 2, 8)));
+        let request = answer(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 5, "result": {"items": []}}),
+        )
+        .unwrap();
+        assert_eq!(
+            request.line,
+            Some(Line {
+                number: 2,
+                text: line.to_string()
+            })
+        );
+
+        // On a line of ASCII it goes as the editor sent it.
+        let sent = session.note_from_editor(completion(6, 3, 3).to_string().as_bytes());
+        assert_eq!(sent, None);
+        let request = answer(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 6, "result": {"items": []}}),
+        )
+        .unwrap();
+        assert_eq!(request.line, None);
     }
 
     #[test]

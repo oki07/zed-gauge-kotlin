@@ -1282,6 +1282,16 @@ mod tests {
     }
 
     #[test]
+    fn a_text_in_another_unicode_form_is_another_text() {
+        // The katakana "ji" composed in Kotlin, decomposed (with the
+        // combining voiced sound mark) in a spec. They look alike, but Gauge
+        // does not take one for the other, so neither does the index.
+        let (_root, mut index) = one("class Steps {\n    @Step(\"\u{30b8}\")\n    fun a() {}\n}\n");
+        assert_eq!(index.steps().named("\u{30b8}").count(), 1);
+        assert_eq!(index.steps().named("\u{30b7}\u{3099}").count(), 0);
+    }
+
+    #[test]
     fn positions_count_utf16_code_units() {
         let (_root, mut index) =
             one("class Steps {\n    /* \u{1f600} */ @Step(\"Emoji before\")\n    fun a() {}\n}\n");

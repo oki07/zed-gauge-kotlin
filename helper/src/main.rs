@@ -13,6 +13,7 @@
 
 mod classfile;
 mod classpath;
+mod columns;
 mod daemon;
 mod gauge_home;
 mod kotlin;

@@ -144,6 +144,17 @@ diagnostic carries a Kotlin function to start from. Renaming a step does
 not change Kotlin files yet: Gauge's rename stops with an error that says
 so, and nothing is changed.
 
+Step texts may hold any characters, such as Japanese, symbols or emoji,
+and are found, completed and underlined as English ones are. A step and
+its `@Step` text are compared character by character, as Gauge compares
+them, with no Unicode normalization. A text can look the same in two
+Unicode forms: a kana with a voiced sound mark is one character when
+composed and two when decomposed, and text copied from elsewhere may
+come in either. A step written in one form and its `@Step` text in the
+other are different texts to Gauge: `gauge validate` reports that the
+step has no implementation, and Zed underlines it. Write both in the
+same form, for example by typing the text instead of pasting it.
+
 Zed asks the helper about Kotlin files as it asks about specifications
 (completion, code actions, formatting); the helper answers that it has
 nothing to give, so these come from Zed's Kotlin extension alone.
@@ -390,9 +401,12 @@ The helper writes `logs/gauge-kotlin-helper.log` in the Gauge project's
 folder, next to Gauge's own logs (Gauge's project template already keeps `logs/`
 out of git). Each line holds the time in UTC, the helper's process id, and
 an event or a message with its direction: `zed -> gauge` or
-`gauge -> zed`, and, when the helper starts the daemon again,
-`helper -> gauge`, `gauge -> helper` and `helper -> zed`. A message
-longer than 500 bytes is cut there and ends with its full length, such
+`gauge -> zed`, and `helper -> gauge`, `gauge -> helper` and
+`helper -> zed` for what the helper sends itself or changes: when it
+starts the daemon again, and for a completion on a line with characters
+outside ASCII, where Gauge counts a column in bytes and Zed in UTF-16
+code units, so the helper gives each the columns in its own count. A
+message longer than 500 bytes is cut there and ends with its full length, such
 as `... (1116 bytes)`. An answer to one of Zed's requests ends with the
 time the request waited for it, such as `(answered in 3 ms)`.
 
