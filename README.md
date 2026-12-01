@@ -288,6 +288,16 @@ alone: Zed's tasks cannot read them. A `gauge` command run in Zed's
 terminal or from a task is the `gauge` on that terminal's `PATH`, with
 that terminal's `GAUGE_HOME`, as in any other terminal.
 
+### Changing a setting
+
+Zed reads `gauge_path` and `gauge_home` when it starts the language
+server, and does not start it again when they change. After changing
+either, run `editor: restart language server` with a specification or
+concept open: the helper starts again with the new setting. This also
+holds after Gauge could not be started, while the status bar shows
+"Failed to run gauge": once `gauge_path` names a Gauge that runs, the
+same command starts it.
+
 ## Snippets
 
 Type a colon and a snippet's name, such as `:table:3`, and accept it in
