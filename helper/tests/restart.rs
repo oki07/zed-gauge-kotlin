@@ -427,3 +427,26 @@ fn the_editor_leaving_while_the_daemon_is_started_again_stops_it_within_the_grac
     assert!(!running(&project.runner(2)));
     assert_eq!(project.starts(), "2");
 }
+
+#[test]
+fn a_gauge_gone_when_the_daemon_stops_is_shown_to_the_editor() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    fs::remove_file(project.bin.join("gauge")).unwrap();
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/die"}));
+    let shown = loop {
+        let message = editor.receive();
+        if message["method"] == "window/showMessage" {
+            break message;
+        }
+    };
+    assert_eq!(shown["params"]["type"], 1);
+    let text = shown["params"]["message"].as_str().unwrap();
+    assert!(
+        text.starts_with("Could not find executable `gauge` in `PATH`."),
+        "{text}"
+    );
+    assert!(!editor.exit_status(Duration::from_secs(5)).success());
+    assert_eq!(project.starts(), "1");
+}

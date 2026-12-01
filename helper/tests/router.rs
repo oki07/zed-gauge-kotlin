@@ -125,8 +125,14 @@ struct Editor {
 
 impl Editor {
     fn start(opened: &Opened) -> Editor {
+        Editor::start_with(opened, &[])
+    }
+
+    /// Starts the helper with `args` after `lsp`.
+    fn start_with(opened: &Opened, args: &[&str]) -> Editor {
         let mut helper = Command::new(HELPER)
             .arg("lsp")
+            .args(args)
             .current_dir(&opened.root)
             .env("PATH", format!("{}:/usr/bin:/bin", opened.bin.display()))
             .stdin(Stdio::piped())
@@ -574,4 +580,45 @@ fn a_project_whose_manifest_changes_has_its_daemon_started_again() {
         .count();
     assert_eq!(opens, 2, "each daemon is given the open document");
     assert!(log(&project).contains("manifest.json changed; starting the helper again"));
+}
+
+#[test]
+fn a_project_with_no_gauge_on_path_is_shown_to_zed() {
+    let opened = Opened::new();
+    fs::remove_file(opened.bin.join("gauge")).unwrap();
+    let project = opened.project("kotlin");
+    let mut editor = Editor::start(&opened);
+    editor.initialize(&opened);
+    let spec = opened.uri("kotlin/specs/a.spec");
+    editor.open(&spec, "# A");
+    let shown = editor.wait_for(|message| message["method"] == "window/showMessage");
+    assert_eq!(shown["params"]["type"], 1);
+    let text = shown["params"]["message"].as_str().unwrap();
+    assert!(
+        text.starts_with("Could not find executable `gauge` in `PATH`."),
+        "{text}"
+    );
+    editor.definition(2, &spec);
+    assert!(cancelled(&editor.answer(2)));
+    assert!(editor.leave().success());
+    assert!(log(&project).contains("Could not find executable `gauge`"));
+}
+
+#[test]
+fn each_project_runs_the_gauge_the_settings_name() {
+    let opened = Opened::new();
+    let gauge = opened.bin.join("gauge-elsewhere");
+    fs::rename(opened.bin.join("gauge"), &gauge).unwrap();
+    let project = opened.project("kotlin");
+    let mut editor = Editor::start_with(&opened, &["--gauge", gauge.to_str().unwrap()]);
+    editor.initialize(&opened);
+    let spec = opened.uri("kotlin/specs/a.spec");
+    editor.open(&spec, "# A");
+    editor.definition(2, &spec);
+    assert_eq!(editor.answer(2)["result"], "answered in kotlin");
+    assert!(editor.leave().success());
+    assert_eq!(
+        fs::read_to_string(project.join("starts")).unwrap(),
+        "started\n"
+    );
 }

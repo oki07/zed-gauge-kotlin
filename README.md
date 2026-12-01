@@ -50,7 +50,8 @@ example after `gh auth setup-git`).
    Project"); choose "Trust and Continue". Zed starts language servers,
    Gauge's included, only in trusted projects.
 
-No settings are needed.
+No settings are needed when `gauge` is on the `PATH`
+([below](#where-gauges-tools-are-found)).
 
 ## Which folders are Gauge projects
 
@@ -87,7 +88,9 @@ uses that terminal's environment instead. The extension starts the helper
 with this environment, and the helper starts `gauge daemon --lsp` with it,
 so Gauge and the Java runner it starts find their tools there:
 
-- `gauge-kotlin-helper` and `gauge`: on the `PATH`.
+- `gauge-kotlin-helper`: on the `PATH`.
+- `gauge`: the executable named in Zed's settings, else `gauge` on the
+  `PATH` (see below).
 - Java: the JDK in `gauge_java_home` (a property in the project's
   `env/default/java.properties`), else in `JAVA_HOME`, else `java` on the
   `PATH`.
@@ -101,13 +104,53 @@ so Gauge and the Java runner it starts find their tools there:
 Tools that set these per directory, such as mise, asdf or direnv, work
 when your shell's startup files activate them.
 
-If one is missing, Gauge still starts, and its own log, `logs/lsp.log` in
-the project, says what the Java runner could not find, for example
+If Java or the build tool is missing, Gauge still starts, and its own
+log, `logs/lsp.log` in the project, says what the Java runner could not
+find, for example
 `exec: "mvn": executable file not found in $PATH` or
 `Unable to locate a Java Runtime`. Set it up in your shell's startup
 files until a new terminal finds it in the project directory (or, for
 Java, set `gauge_java_home`), then quit and reopen Zed: Zed reads the
 environment when it opens the project.
+
+### The Gauge executable
+
+To use a `gauge` that is not on the `PATH`, give its full path in Zed's
+`settings.json`:
+
+```json
+{
+  "lsp": {
+    "gauge": {
+      "settings": {
+        "gauge_path": "/opt/homebrew/bin/gauge"
+      }
+    }
+  }
+}
+```
+
+The path is used as it is, with no `~` expanded; an empty one counts as
+none. Do not use `lsp.gauge.binary.path` for this: that one replaces
+`gauge-kotlin-helper` itself. Zed reads the setting when it starts the
+language server, so after changing it run `editor: restart language
+server`, with a specification open.
+
+When `gauge` cannot be started, Zed shows the reason as an error message
+from Gauge, at the bottom right, when the first specification or concept
+of the project opens, for example:
+
+> Could not find executable `gauge` in `PATH`. Please make sure Gauge is
+> installed. If Gauge is installed then set the Gauge executable path in
+> Zed's settings as `lsp.gauge.settings.gauge_path`.
+
+Zed closes such a message after five seconds unless you change
+`global_lsp_settings.notifications.dismiss_timeout_ms` (`0` keeps it
+open). When the folder you opened is the Gauge project, the status bar
+then keeps "Failed to run gauge. Click to show error.", and clicking it
+opens the error with the same text; when the project is in a folder below the one you
+opened, only the message tells you, and its log
+(`logs/gauge-kotlin-helper.log`) keeps the text.
 
 ## Snippets
 

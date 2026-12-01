@@ -9,17 +9,21 @@
 //! answers the requests it left unanswered with an error, starts it again
 //! and brings it to where the editor left the one before (see [`Session`]),
 //! so that Gauge's features come back without the editor doing anything.
+//!
+//! When the daemon cannot be started, the helper shows the editor why, as
+//! an error message, and exits.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
-use std::process::{ChildStdin, ExitCode, ExitStatus};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, ChildStdout, ExitCode, ExitStatus};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::daemon::Daemon;
+use crate::daemon::{self, Daemon};
 use crate::log::Log;
 use crate::session::{REPLAY_INITIALIZE_ID, Session};
 
@@ -54,7 +58,10 @@ struct State {
     daemon: Daemon,
 }
 
-pub fn run() -> ExitCode {
+/// Runs the daemon with `gauge`, the executable the editor's settings name,
+/// or `gauge` on PATH when they name none.
+pub fn run(gauge: Option<PathBuf>) -> ExitCode {
+    let gauge = gauge.as_deref();
     let project = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(error) => {
@@ -69,8 +76,12 @@ pub fn run() -> ExitCode {
         project.display()
     ));
 
-    let Some((daemon, to_daemon, from_daemon)) = start(&log) else {
-        return ExitCode::FAILURE;
+    let (daemon, to_daemon, from_daemon) = match start(gauge, &log) {
+        Ok(started) => started,
+        Err(message) => {
+            show_once_asked(&message, &log);
+            return ExitCode::FAILURE;
+        }
     };
     let shared = Arc::new(Shared {
         to_daemon: Mutex::new(Some(to_daemon)),
@@ -127,8 +138,19 @@ pub fn run() -> ExitCode {
             restarts.push_back(Instant::now());
             log.line("the editor did not ask the daemon to stop; starting it again");
             let answers = state.session.daemon_stopped();
-            let Some((daemon, mut input, output)) = start(&log) else {
-                return ExitCode::FAILURE;
+            let (daemon, mut input, output) = match start(gauge, &log) {
+                Ok(started) => started,
+                Err(message) => {
+                    if let Err(error) = send(
+                        &mut to_editor,
+                        &error_message(&message),
+                        "helper -> zed",
+                        &log,
+                    ) {
+                        log.line(&format!("writing to the editor failed: {error}"));
+                    }
+                    return ExitCode::FAILURE;
+                }
             };
             state.daemon = daemon;
             let replay = state.session.replay();
@@ -173,24 +195,49 @@ fn stopped(shared: &Shared, log: &Log) -> ExitStatus {
     status
 }
 
-/// Starts the daemon, saying in the log what happened.
-fn start(log: &Log) -> Option<(Daemon, ChildStdin, std::process::ChildStdout)> {
-    match Daemon::start() {
+/// Starts the daemon, saying in the log what happened. When it cannot be
+/// started, gives what the user is to be told.
+fn start(gauge: Option<&Path>, log: &Log) -> Result<(Daemon, ChildStdin, ChildStdout), String> {
+    match Daemon::start(gauge) {
         Ok((daemon, input, output)) => {
             log.line(&format!("started gauge daemon --lsp, pid {}", daemon.id()));
-            Some((daemon, input, output))
+            Ok((daemon, input, output))
         }
         Err(error) => {
-            let message = if error.kind() == io::ErrorKind::NotFound {
-                "gauge was not found on PATH".to_string()
-            } else {
-                format!("gauge could not be started: {error}")
-            };
+            let message = daemon::cannot_start(gauge, &error);
             log.line(&message);
             eprintln!("gauge-kotlin-helper: {message}");
-            None
+            Err(message)
         }
     }
+}
+
+/// Shows the editor `message` once it has asked the helper to initialize:
+/// an editor takes a server's messages from then on.
+fn show_once_asked(message: &str, log: &Log) {
+    let mut input = io::stdin().lock();
+    while let Ok(Some(request)) = read_message(&mut input) {
+        log.line(&format!("zed -> helper {}", logged(&request.body)));
+        let initialize = serde_json::from_slice::<Value>(&request.body)
+            .is_ok_and(|request| request["method"] == "initialize");
+        if initialize {
+            if let Err(error) = send(
+                &mut io::stdout().lock(),
+                &error_message(message),
+                "helper -> zed",
+                log,
+            ) {
+                log.line(&format!("writing to the editor failed: {error}"));
+            }
+            return;
+        }
+    }
+}
+
+/// An error message for the editor to show.
+fn error_message(message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "window/showMessage",
+           "params": {"type": 1, "message": message}})
 }
 
 /// Passes the editor's messages to the daemon until the editor closes the

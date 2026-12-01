@@ -68,6 +68,9 @@ const TEXT_DOCUMENT_SYNC_FULL: i64 = 1;
 type Input = Arc<Mutex<Option<ChildStdin>>>;
 
 struct Router {
+    /// The Gauge executable the editor's settings name, given to each
+    /// project's helper.
+    gauge: Option<PathBuf>,
     /// Held only briefly, never while a pipe is written; a helper's input,
     /// when both are held, is taken first.
     state: Mutex<State>,
@@ -124,8 +127,9 @@ struct Helper {
     reader: Option<JoinHandle<()>>,
 }
 
-pub fn run() -> ExitCode {
+pub fn run(gauge: Option<PathBuf>) -> ExitCode {
     let router = Arc::new(Router {
+        gauge,
         state: Mutex::new(State {
             root: std::env::current_dir().unwrap_or_default(),
             ..State::default()
@@ -414,9 +418,11 @@ impl Router {
         }
         entry.ended = false;
         let folder = entry.folder.clone();
+        let gauge = self.gauge.as_deref().into_iter();
         let spawned = std::env::current_exe().and_then(|helper| {
             Command::new(helper)
                 .arg("lsp")
+                .args(gauge.flat_map(|gauge| ["--gauge".as_ref(), gauge.as_os_str()]))
                 .current_dir(&folder)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

@@ -77,8 +77,113 @@ fn passes_messages_through_to_gauge_daemon_and_logs_them() {
     assert!(log.contains(&format!("gauge -> zed {request}")), "{log}");
 }
 
+/// Starts the helper in `project` with `args` after `lsp` and the given
+/// PATH, sends Zed's initialize, and gives what it wrote, its standard
+/// error and whether it succeeded, once it has exited.
+fn initialize_and_wait(project: &Path, args: &[&str], path: &str) -> (Vec<String>, String, bool) {
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .args(args)
+        .current_dir(project)
+        .env("PATH", path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    input
+        .write_all(&frame(
+            r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{}}}"#,
+        ))
+        .unwrap();
+    // Zed leaves after initialize, which ends a daemon that started.
+    drop(input);
+    let done = helper.wait_with_output().unwrap();
+    let mut output = &done.stdout[..];
+    let mut messages = Vec::new();
+    while !output.is_empty() {
+        messages.push(read_frame(&mut output));
+    }
+    (
+        messages,
+        String::from_utf8_lossy(&done.stderr).into_owned(),
+        done.status.success(),
+    )
+}
+
+fn error_message(text: &str) -> String {
+    serde_json::json!({"jsonrpc": "2.0", "method": "window/showMessage",
+                       "params": {"type": 1, "message": text}})
+    .to_string()
+}
+
 #[test]
-fn says_so_when_gauge_is_not_on_path() {
+fn shows_the_editor_that_gauge_is_not_on_path() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("manifest.json"), "{}").unwrap();
+    let (messages, stderr, success) = initialize_and_wait(dir.path(), &[], "/usr/bin:/bin");
+    let text = "Could not find executable `gauge` in `PATH`. Please make sure Gauge is \
+                installed. If Gauge is installed then set the Gauge executable path in Zed's \
+                settings as `lsp.gauge.settings.gauge_path`.";
+    assert_eq!(messages, [error_message(text)]);
+    assert!(!success);
+    assert!(stderr.contains(text), "{stderr}");
+    let log = fs::read_to_string(dir.path().join("logs/gauge-kotlin-helper.log")).unwrap();
+    assert!(log.contains(text), "{log}");
+}
+
+#[test]
+fn runs_the_gauge_the_settings_name_instead_of_the_one_on_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    echo_gauge(&elsewhere);
+    // The gauge on PATH would record its arguments in `args` too.
+    echo_gauge(&dir.path().join("bin"));
+    fs::write(
+        dir.path().join("bin/gauge"),
+        "#!/bin/sh\necho on-path > args\nexec cat\n",
+    )
+    .unwrap();
+
+    let gauge = elsewhere.join("gauge");
+    let path = format!("{}:/usr/bin:/bin", dir.path().join("bin").display());
+    let (messages, _, _) =
+        initialize_and_wait(&project, &["--gauge", gauge.to_str().unwrap()], &path);
+    // The stand-in echoes initialize back.
+    assert!(
+        messages[0].contains(r#""method":"initialize""#),
+        "{messages:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("args")).unwrap().trim(),
+        "daemon --lsp"
+    );
+}
+
+#[test]
+fn shows_the_editor_the_gauge_the_settings_name_when_it_cannot_run() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("manifest.json"), "{}").unwrap();
+    // A gauge on PATH that works is not used in its place.
+    echo_gauge(&dir.path().join("bin"));
+    let path = format!("{}:/usr/bin:/bin", dir.path().join("bin").display());
+    let (messages, stderr, success) =
+        initialize_and_wait(dir.path(), &["--gauge", "/no/such/gauge"], &path);
+    let text = "Unable to start Gauge. Cannot run program `/no/such/gauge` set as \
+                `lsp.gauge.settings.gauge_path` in Zed's settings: No such file or directory \
+                (os error 2).";
+    assert_eq!(messages, [error_message(text)]);
+    assert!(!success);
+    assert!(stderr.contains(text), "{stderr}");
+    assert!(!dir.path().join("args").exists());
+}
+
+#[test]
+fn exits_when_the_editor_leaves_before_it_asked_anything_and_gauge_cannot_run() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("manifest.json"), "{}").unwrap();
     let done = Command::new(HELPER)
@@ -89,7 +194,5 @@ fn says_so_when_gauge_is_not_on_path() {
         .output()
         .unwrap();
     assert!(!done.status.success());
-    assert!(String::from_utf8_lossy(&done.stderr).contains("gauge was not found on PATH"));
-    let log = fs::read_to_string(dir.path().join("logs/gauge-kotlin-helper.log")).unwrap();
-    assert!(log.contains("gauge was not found on PATH"), "{log}");
+    assert!(done.stdout.is_empty());
 }

@@ -13,16 +13,19 @@ mod lsp;
 mod router;
 mod session;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gauge-kotlin-helper lsp
+const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
 
   lsp    in a Gauge project (a directory with manifest.json): run
          `gauge daemon --lsp` there and pass the language server protocol
          through between it and the editor, starting the daemon again when
          it stops on its own; in any other directory: do the same for each
-         Gauge project below it that the editor opens a document of";
+         Gauge project below it that the editor opens a document of
+
+  --gauge <path>
+         the Gauge executable, used as it is; without it, `gauge` on PATH";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,8 +35,14 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["lsp"] if Path::new(router::MANIFEST).is_file() => lsp::run(),
-        ["lsp"] => router::run(),
+        ["lsp", rest @ ..] if matches!(rest, [] | ["--gauge", _]) => {
+            let gauge = rest.get(1).map(PathBuf::from);
+            if Path::new(router::MANIFEST).is_file() {
+                lsp::run(gauge)
+            } else {
+                router::run(gauge)
+            }
+        }
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
