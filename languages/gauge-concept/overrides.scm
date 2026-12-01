@@ -1,0 +1,39 @@
+; The scopes that config.toml's bracket pairs are off in. Gauge reads a
+; quote or an angle bracket as a parameter's delimiter only in a step, so
+; every other line is a scope here, the concept heading included. A line is
+; captured inclusive, so that a caret at its first column, or at the end of
+; a file without a final newline, is on it. Only lines are captured: Zed
+; looks for scopes in a window around the caret, which a whole concept or
+; table can outgrow.
+
+(comment) @comment.inclusive
+
+[
+  (blank_line)
+  (concept_heading)
+  (ignored_heading)
+  (table_header)
+  (table_row)
+  (ignored_table_header)
+  (ignored_table_row)
+  (docstring)
+] @text.inclusive
+
+; In a step's closed static parameter a quote is text, and an angle bracket
+; still pairs for a value such as "<b>". An unclosed one is no scope, so
+; that a quote typed at its end is read as its closing quote.
+(step
+  (static_parameter
+    "\""
+    "\"") @string)
+
+(ignored_step
+  (static_parameter
+    "\""
+    "\"") @string)
+
+(step
+  (dynamic_parameter) @parameter)
+
+(ignored_step
+  (dynamic_parameter) @parameter)

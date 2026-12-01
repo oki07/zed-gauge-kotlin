@@ -12,9 +12,9 @@ languages = ["Gauge Specification", "Gauge Concept"]
 
 [grammars.gauge]
 repository = "https://github.com/oki07/tree-sitter-gauge"
-rev = "ddb3931240ff0d53d95e4ca4f194bc8688a27ce0"
+rev = "6bdb3b17079070aedfcef08837818bbedfa7e505"
 
 [grammars.gauge_concept]
 repository = "https://github.com/oki07/tree-sitter-gauge"
-rev = "ddb3931240ff0d53d95e4ca4f194bc8688a27ce0"
+rev = "6bdb3b17079070aedfcef08837818bbedfa7e505"
 path = "concept"

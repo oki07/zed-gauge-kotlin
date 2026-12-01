@@ -2,3 +2,10 @@ name = "Gauge Specification"
 grammar = "gauge"
 path_suffixes = ["spec"]
 line_comments = ["// "]
+# A quote or an angle bracket typed in a step gets its closing one, as in
+# Zed's own languages; overrides.scm names the places where it does not.
+autoclose_before = ";:.,=}])>\""
+brackets = [
+    { start = "\"", end = "\"", close = true, newline = false, not_in = ["comment", "text", "string", "parameter"] },
+    { start = "<", end = ">", close = true, newline = false, not_in = ["comment", "text", "parameter"] },
+]
