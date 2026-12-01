@@ -805,13 +805,15 @@ fn read_jar(jar: &Path) -> Result<Vec<Value>, String> {
             .as_mut()
             .and_then(|(sources, archive)| source_of(sources, archive, name, class));
         for step in &class.steps {
-            let (location, range) = match &source {
-                Some((location, text)) => (location.clone(), source_range(location, text, step)),
-                None => (
+            let in_source = source.as_ref().and_then(|(location, text)| {
+                Some((location.clone(), source_range(location, text, step)?))
+            });
+            let (location, range) = in_source.unwrap_or_else(|| {
+                (
                     format!("{}{INSIDE}{name}", jar.display()),
                     class_range(step),
-                ),
-            };
+                )
+            });
             methods.push(method(class, step, &location, range));
         }
     }
@@ -842,20 +844,32 @@ fn source_of(
     Some((format!("{}{INSIDE}{path}", sources.display()), text))
 }
 
-/// Where a step's method is in its source: the whole function, as for the
-/// project's own steps, when the source is Kotlin and its text is read as
-/// the class's; else the method's first line.
-fn source_range(location: &str, text: &str, step: &classfile::StepMethod) -> Range {
+/// Where a step's method is in its source, when the source has it: a
+/// sources JAR older than its JAR may not. In Kotlin, the whole function,
+/// as for the project's own steps, when the step's text is read in it, else
+/// the line the function is declared on; else the method's first line.
+fn source_range(location: &str, text: &str, step: &classfile::StepMethod) -> Option<Range> {
+    let call = format!("{}(", step.name);
+    if !text.contains(&call) {
+        return None;
+    }
     if location.ends_with(".kt") {
         let value = step.texts.first().map(|text| kotlin::step_value(text));
         let found = kotlin::steps_of(Path::new(location), text)
             .into_iter()
             .find(|entry| Some(&entry.value) == value.as_ref());
         if let Some(entry) = found {
-            return entry.function;
+            return Some(entry.function);
+        }
+        let declared = text
+            .lines()
+            .position(|line| line.contains("fun ") && line.contains(&call));
+        if let Some(line) = declared {
+            let at = Position { line, character: 0 };
+            return Some(Range { start: at, end: at });
         }
     }
-    class_range(step)
+    Some(class_range(step))
 }
 
 fn class_range(step: &classfile::StepMethod) -> Range {
@@ -1048,6 +1062,22 @@ mod tests {
                 format!("{}!/com/example/LibSteps.kt", sources.display()),
                 json!([5, 4, 8, 5])
             )]
+        );
+    }
+
+    #[test]
+    fn a_sources_jar_without_the_step_s_function_is_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = library(dir.path());
+        // Older than the JAR: the function is not in it yet.
+        let older = "package com.example\n\nclass LibSteps {\n}\n";
+        jars::jar(
+            &jar.with_file_name("lib-1.0-sources.jar"),
+            &[("com/example/LibSteps.kt", older.as_bytes())],
+        );
+        assert_eq!(
+            texts_and_places(&read_jar(&jar).unwrap())[0].1,
+            format!("{}!/com/example/LibSteps.class", jar.display())
         );
     }
 

@@ -155,7 +155,10 @@ classpath, are known too, whatever language the library is written in:
 they are not marked undefined, and completion offers them. So are those
 of a class folder on the classpath outside the project's folder, such as
 a module beside it. Class folders inside the project's folder hold the
-project's own classes, whose Kotlin sources are read instead.
+project's own classes, whose Kotlin sources are read instead; so does a
+JAR's class compiled from one of the project's Kotlin sources (the same
+file name in the same package), such as a module of the project installed
+into the local Maven repository, so its steps are not counted twice.
 
 The helper asks the project's build tool for the classpath, in the
 project's folder, with Gauge's plugin for it, through the project's
@@ -192,7 +195,9 @@ library's source when its sources JAR is beside the JAR: Maven keeps one
 there after `mvn dependency:sources`, and Gradle keeps the sources it has
 downloaded. The source is written, read only, to the cache folder above.
 Without a sources JAR, Zed shows a message that names the class and the
-JAR the step is in, and opens nothing. Renaming a library step stops
+JAR the step is in, and opens nothing. Maven does not replace a sources
+JAR when the library is built again: run `mvn dependency:sources` again
+for the new step's source. Renaming a library step stops
 with an error that says so, and nothing is changed.
 
 ## Where Gauge's tools are found
