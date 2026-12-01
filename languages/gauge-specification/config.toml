@@ -1,3 +1,4 @@
 name = "Gauge Specification"
 grammar = "gauge"
 path_suffixes = ["spec"]
+line_comments = ["// "]

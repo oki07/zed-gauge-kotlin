@@ -1,3 +1,4 @@
 name = "Gauge Concept"
 grammar = "gauge_concept"
 path_suffixes = ["cpt"]
+line_comments = ["// "]
