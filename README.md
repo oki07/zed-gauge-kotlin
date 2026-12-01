@@ -152,8 +152,11 @@ Unicode forms: a kana with a voiced sound mark is one character when
 composed and two when decomposed, and text copied from elsewhere may
 come in either. A step written in one form and its `@Step` text in the
 other are different texts to Gauge: `gauge validate` reports that the
-step has no implementation, and Zed underlines it. Write both in the
-same form, for example by typing the text instead of pasting it.
+step has no implementation, and Zed underlines it. Gauge's completion
+lists a step text as it is written where it is used, so a completion
+taken from a specification that has the other form brings that form
+along. Write both in the same form, for example by typing the text
+instead of pasting it.
 
 Zed asks the helper about Kotlin files as it asks about specifications
 (completion, code actions, formatting); the helper answers that it has

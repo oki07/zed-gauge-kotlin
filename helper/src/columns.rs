@@ -110,10 +110,9 @@ pub fn completion_request<'a>(
 /// `line` with its columns in UTF-16 code units: those of each item's
 /// edits on that line, which is the only line Gauge's completions edit.
 pub fn completion_answer(answer: &mut Value, line: &Line) {
-    let result = &mut answer["result"];
-    let items = match result {
-        Value::Array(items) => items,
-        Value::Object(list) => match list.get_mut("items") {
+    let items = match answer.get_mut("result") {
+        Some(Value::Array(items)) => items,
+        Some(Value::Object(list)) => match list.get_mut("items") {
             Some(Value::Array(items)) => items,
             _ => return,
         },
@@ -252,5 +251,22 @@ mod tests {
             {"label": "a", "textEdit": {"range": edit(2, 13), "newText": "a"}}]});
         completion_answer(&mut bare, &line);
         assert_eq!(bare["result"][0]["textEdit"]["range"], edit(2, 7));
+    }
+
+    #[test]
+    fn an_error_or_an_empty_answer_is_left_as_it_is() {
+        let line = Line {
+            number: 2,
+            text: LINE.to_string(),
+        };
+        for answer in [
+            json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32603,
+                   "message": "Unable to parse text entered"}}),
+            json!({"jsonrpc": "2.0", "id": 7, "result": null}),
+        ] {
+            let mut given = answer.clone();
+            completion_answer(&mut given, &line);
+            assert_eq!(given, answer);
+        }
     }
 }
