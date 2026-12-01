@@ -2,6 +2,7 @@
   "Table of 1 column": {
     "prefix": "table:1",
     "body": [
+      "",
       "    |${1:HEADER}|",
       "    |${2:value}|",
       "    |${3:value}|"
@@ -10,6 +11,7 @@
   "Table of 2 columns": {
     "prefix": "table:2",
     "body": [
+      "",
       "    |${1:HEADER}|${2:HEADER}|",
       "    |${3:value}|${4:value}|",
       "    |${5:value}|${6:value}|"
@@ -18,6 +20,7 @@
   "Table of 3 columns": {
     "prefix": "table:3",
     "body": [
+      "",
       "    |${1:HEADER}|${2:HEADER}|${3:HEADER}|",
       "    |${4:value}|${5:value}|${6:value}|",
       "    |${7:value}|${8:value}|${9:value}|"
@@ -26,6 +29,7 @@
   "Table of 4 columns": {
     "prefix": "table:4",
     "body": [
+      "",
       "    |${1:HEADER}|${2:HEADER}|${3:HEADER}|${4:HEADER}|",
       "    |${5:value}|${6:value}|${7:value}|${8:value}|",
       "    |${9:value}|${10:value}|${11:value}|${12:value}|"
@@ -34,6 +38,7 @@
   "Table of 5 columns": {
     "prefix": "table:5",
     "body": [
+      "",
       "    |${1:HEADER}|${2:HEADER}|${3:HEADER}|${4:HEADER}|${5:HEADER}|",
       "    |${6:value}|${7:value}|${8:value}|${9:value}|${10:value}|",
       "    |${11:value}|${12:value}|${13:value}|${14:value}|${15:value}|"
@@ -42,6 +47,7 @@
   "Table of 6 columns": {
     "prefix": "table:6",
     "body": [
+      "",
       "    |${1:HEADER}|${2:HEADER}|${3:HEADER}|${4:HEADER}|${5:HEADER}|${6:HEADER}|",
       "    |${7:value}|${8:value}|${9:value}|${10:value}|${11:value}|${12:value}|",
       "    |${13:value}|${14:value}|${15:value}|${16:value}|${17:value}|${18:value}|"
