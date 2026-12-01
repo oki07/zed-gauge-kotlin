@@ -148,6 +148,53 @@ Zed asks the helper about Kotlin files as it asks about specifications
 (completion, code actions, formatting); the helper answers that it has
 nothing to give, so these come from Zed's Kotlin extension alone.
 
+### Steps from libraries
+
+Steps whose `@Step` method is in a library, a JAR on the project's
+classpath, are known too, whatever language the library is written in:
+they are not marked undefined, and completion offers them. So are those
+of a class folder on the classpath outside the project's folder, such as
+a module beside it. Class folders inside the project's folder hold the
+project's own classes, whose Kotlin sources are read instead.
+
+The helper asks the project's build tool for the classpath, in the
+project's folder, with Gauge's plugin for it, through the project's
+wrapper (`mvnw`, `gradlew`) when it has one:
+
+- Maven (`pom.xml`): `mvn -q gauge:classpath`, which needs no build and
+  works while a specification has an error. When that fails, as it does
+  when the project's modules depend on each other, `mvn -q compile
+  gauge:classpath`, which compiles the modules' main code first.
+- Gradle (`build.gradle`, `build.gradle.kts`): `gradle -q classpath -x
+  test`, which builds the project without running its tests.
+
+This takes a few seconds, and is done away from Gauge's answers: the
+project's own steps are known at once, and the library steps lose their
+undefined mark when the classpath has been read. The helper reads the
+`@Step` annotations from the class files, and keeps what it read in your
+cache folder (`$XDG_CACHE_HOME/gauge-kotlin-helper` when that is set,
+else `~/Library/Caches/gauge-kotlin-helper` on macOS and
+`~/.cache/gauge-kotlin-helper` elsewhere), so the next time the project
+is opened the build tool is not asked again. It is asked again when a
+build file changes, or when a JAR appears beside one on the classpath, as
+a new build of a library or its sources JAR does; a JAR that changes is
+read again. So after a library gains a step and you build the project,
+the step is known without restarting Zed.
+
+When the build tool fails, Zed shows a warning that the classpath could
+not be read, with the command and the first lines it printed; the steps
+read before stay known, and the build tool is asked again when a build
+file changes. A JAR that cannot be read is named in the helper's log,
+and the other libraries' steps are known all the same.
+
+Go to definition on a library step opens the step's function in the
+library's source when its sources JAR is beside the JAR: Maven keeps one
+there after `mvn dependency:sources`, and Gradle keeps the sources it has
+downloaded. The source is written, read only, to the cache folder above.
+Without a sources JAR, Zed shows a message that names the class and the
+JAR the step is in, and opens nothing. Renaming a library step stops
+with an error that says so, and nothing is changed.
+
 ## Where Gauge's tools are found
 
 When Zed opens a project, it starts your login shell in the project
@@ -166,9 +213,11 @@ so Gauge finds its tools there:
 
 Tools that set these per directory, such as mise, asdf or direnv, work
 when your shell's startup files activate them. Gauge's daemon starts the
-helper as its runner (see above), not Gauge's Java runner, so neither
-Java nor the build tool is needed for what Zed shows; they are needed to
-run specifications. After changing your shell's startup files, quit and
+helper as its runner (see above), not Gauge's Java runner, so Java is
+not needed for what Zed shows. The build tool, `mvn` or `gradle` on the
+`PATH` unless the project has a wrapper, is needed to know the steps of
+the project's libraries ([above](#steps-from-libraries)); both are needed
+to run specifications. After changing your shell's startup files, quit and
 reopen Zed: Zed reads the environment when it opens the project.
 
 ### The Gauge executable
@@ -352,6 +401,12 @@ The helper that serves as Gauge's runner logs to the same file, with its
 own process id: how many Kotlin files and step texts it read at the
 start, and each of the daemon's questions with its answer, such as
 `runner: GetStepName "The word {} has {} vowels.": ... (answered in 0 ms)`.
+
+Lines that start with `classpath:` and `library steps:` say what the
+build tool was asked and how long it took, such as ``classpath: `mvn -q
+gauge:classpath` gave 27 entries in 926 ms``, how many library steps
+were read, why the build tool was asked again or that it was not, and
+which JAR could not be read.
 
 When the log reaches 10 MB, the helper renames it to
 `gauge-kotlin-helper.log.old`, replacing the one renamed before, and

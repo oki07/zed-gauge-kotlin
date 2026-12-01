@@ -5,6 +5,11 @@
 //! implemented, where, and with which texts, and it keeps the sources the
 //! editor has open as the editor has them.
 //!
+//! The steps of the project's libraries are those the `lsp` helper read
+//! from the classpath ([`crate::library`]), taken again whenever it reads
+//! them again. A library step's place is inside its JAR, which the `lsp`
+//! helper turns into what Zed can open; such a step is not renamed.
+//!
 //! It runs no step: specifications are run by `gauge run` with Gauge's own
 //! Java runner. It exits when the daemon asks it to, or when the daemon is
 //! gone.
@@ -33,6 +38,7 @@ use crate::gauge_messages::{
     StubImplementationCodeRequest,
 };
 use crate::kotlin::{Index, Range};
+use crate::library;
 use crate::log::Log;
 
 /// How often the runner looks whether the daemon that started it is gone.
@@ -73,7 +79,8 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let served = runtime.block_on(serve(index, log.clone(), parent));
+    let library = library::Steps::of(&root);
+    let served = runtime.block_on(serve(index, library, log.clone(), parent));
     match served {
         Ok(()) => {
             log.line("runner: stopped");
@@ -86,12 +93,18 @@ pub fn run() -> ExitCode {
     }
 }
 
-async fn serve(index: Index, log: Log, parent: u32) -> Result<(), Box<dyn std::error::Error>> {
+async fn serve(
+    index: Index,
+    library: library::Steps,
+    log: Log,
+    parent: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     let (stop, stopped) = watch::channel(false);
     let service = Service {
         index: Mutex::new(index),
+        library: Mutex::new(library),
         log,
         stop: stop.clone(),
     };
@@ -139,6 +152,7 @@ async fn watch_parent(parent: u32, stop: watch::Sender<bool>) {
 
 struct Service {
     index: Mutex<Index>,
+    library: Mutex<library::Steps>,
     log: Log,
     stop: watch::Sender<bool>,
 }
@@ -146,6 +160,22 @@ struct Service {
 impl Service {
     fn index(&self) -> MutexGuard<'_, Index> {
         self.index.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The steps of the project's libraries, as the `lsp` helper last read
+    /// them.
+    fn library(&self) -> Vec<library::Step> {
+        let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        let (steps, read) = library.current();
+        let steps = steps.to_vec();
+        if read && let Some(file) = library.file() {
+            self.log.line(&format!(
+                "runner: read {} step texts of the project's libraries from {}",
+                steps.len(),
+                file.display()
+            ));
+        }
+        steps
     }
 
     fn answered(&self, what: &str, started: Instant) {
@@ -164,7 +194,12 @@ impl Runner for Service {
     ) -> Result<Response<StepValidateResponse>, Status> {
         let started = Instant::now();
         let request = request.into_inner();
-        let found = self.index().steps().named(&request.step_text).count();
+        let library = self.library();
+        let found = self.index().steps().named(&request.step_text).count()
+            + library
+                .iter()
+                .filter(|step| step.value == request.step_text)
+                .count();
         let response = match found {
             0 => {
                 let parameterized = request
@@ -210,13 +245,15 @@ impl Runner for Service {
         _: Request<StepNamesRequest>,
     ) -> Result<Response<StepNamesResponse>, Status> {
         let started = Instant::now();
-        let steps: Vec<String> = self
+        let library = self.library();
+        let mut steps: Vec<String> = self
             .index()
             .steps()
             .entries
             .iter()
             .map(|entry| entry.text.clone())
             .collect();
+        steps.extend(library.into_iter().map(|step| step.text));
         self.answered(&format!("GetStepNames: {} texts", steps.len()), started);
         Ok(Response::new(StepNamesResponse { steps }))
     }
@@ -227,9 +264,25 @@ impl Runner for Service {
     ) -> Result<Response<StepNameResponse>, Status> {
         let started = Instant::now();
         let value = request.into_inner().step_value;
+        let library = self.library();
         let mut index = self.index();
         let response = match index.steps().named(&value).next() {
-            None => StepNameResponse::default(),
+            None => library.iter().find(|step| step.value == value).map_or_else(
+                StepNameResponse::default,
+                |step| StepNameResponse {
+                    is_step_present: true,
+                    has_alias: step.aliases.len() > 1,
+                    step_name: if step.aliases.len() > 1 {
+                        step.aliases.clone()
+                    } else {
+                        vec![step.text.clone()]
+                    },
+                    // Inside its JAR: the `lsp` helper opens it.
+                    file_name: step.location.clone(),
+                    span: Some(span(step.range)),
+                    is_external: false,
+                },
+            ),
             Some(entry) => StepNameResponse {
                 is_step_present: true,
                 step_name: if entry.has_alias {
@@ -340,11 +393,15 @@ impl Runner for Service {
         }
         let taken = index.has(path);
         drop(index);
+        let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         let what = if taken {
             ""
+        } else if library.file() == Some(path) {
+            " (the steps of the project's libraries)"
         } else {
             " (not a Kotlin source of the project)"
         };
+        drop(library);
         self.answered(
             &format!(
                 "CacheFile {} {}{what}",
@@ -368,8 +425,28 @@ impl Runner for Service {
 
     async fn refactor(
         &self,
-        _: Request<RefactorRequest>,
+        request: Request<RefactorRequest>,
     ) -> Result<Response<RefactorResponse>, Status> {
+        let value = request
+            .into_inner()
+            .old_step_value
+            .map(|value| value.step_value)
+            .unwrap_or_default();
+        if let Some(step) = self.library().iter().find(|step| step.value == value) {
+            let error = format!(
+                "this step is implemented in a library, {} (class {}), and a library's \
+                 steps are not renamed",
+                step.container.display(),
+                step.class
+            );
+            self.log
+                .line(&format!("runner: Refactor {value:?}: refused: {error}"));
+            return Ok(Response::new(RefactorResponse {
+                success: false,
+                error,
+                ..Default::default()
+            }));
+        }
         self.log.line("runner: Refactor: not done here");
         Err(Status::unimplemented(
             "Gauge for Kotlin does not rename steps in Kotlin files yet, so the step is not renamed",

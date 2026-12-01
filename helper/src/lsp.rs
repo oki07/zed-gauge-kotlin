@@ -17,6 +17,13 @@
 //! it shows that, and runs Gauge with the user's own Gauge home. When the daemon exits with an error, unasked, after it printed
 //! something, the helper shows the editor what it printed, and where to
 //! report it, before it starts it again.
+//!
+//! Meanwhile it reads the steps of the project's libraries from its
+//! classpath ([`library`]), tells the daemon when they changed, as an
+//! editor tells it of a changed file, so that it validates the
+//! specifications again, and shows the editor why when the build tool gives
+//! no classpath. A definition the daemon places inside a library's JAR is
+//! answered with what Zed can open.
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -34,7 +41,9 @@ use serde_json::{Value, json};
 use crate::daemon::{self, Daemon, Versions};
 use crate::gauge_home::{self, GaugeHome};
 use crate::kotlin_files::{self, KotlinFiles};
+use crate::library::{self, Told};
 use crate::log::Log;
+use crate::router::uri_of;
 use crate::session::{REPLAY_INITIALIZE_ID, Session};
 use crate::version;
 
@@ -214,6 +223,16 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
     for message in unusable_home.iter().chain(&unsupported) {
         show(&mut to_editor, message, &log);
     }
+    // Kept until the helper exits, which stops a build tool it still asks.
+    let _library = library::Watcher::start(project.clone(), log.clone(), {
+        let shared = Arc::clone(&shared);
+        let to_editor = to_editor.clone();
+        let log = log.clone();
+        move |told| match told {
+            Told::Changed(file) => library_changed(&shared, &file, &log),
+            Told::Failed(message) => show_as(&mut to_editor.clone(), WARNING, &message, &log),
+        }
+    });
     thread::spawn({
         let shared = Arc::clone(&shared);
         let to_editor = to_editor.clone();
@@ -565,12 +584,37 @@ fn editor_of(initialize: &[u8]) -> Option<String> {
     })
 }
 
+/// The protocol's types of a message shown.
+const ERROR: u8 = 1;
+const WARNING: u8 = 2;
+
 /// Shows the editor `message` as an error.
 fn show(to_editor: &mut impl Write, message: &str, log: &Log) {
+    show_as(to_editor, ERROR, message, log);
+}
+
+fn show_as(to_editor: &mut impl Write, kind: u8, message: &str, log: &Log) {
     let shown = json!({"jsonrpc": "2.0", "method": "window/showMessage",
-                       "params": {"type": 1, "message": message}});
+                       "params": {"type": kind, "message": message}});
     if let Err(error) = send(to_editor, &shown, "helper -> zed", log) {
         log.line(&format!("writing to the editor failed: {error}"));
+    }
+}
+
+/// Tells a running daemon that the library steps in `file` changed, as an
+/// editor tells it of a changed file: Gauge then gives the runner the file
+/// and validates the specifications again. A daemon that is starting reads
+/// them when its runner starts.
+fn library_changed(shared: &Shared, file: &Path, log: &Log) {
+    if !lock(&shared.state).session.ready {
+        return;
+    }
+    let changed = json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+                         "params": {"changes": [{"uri": uri_of(file), "type": 2}]}});
+    if let Some(daemon) = lock(&shared.to_daemon).as_mut()
+        && let Err(error) = send(daemon, &changed, "helper -> gauge", log)
+    {
+        log.line(&format!("writing to the daemon failed: {error}"));
     }
 }
 
@@ -739,6 +783,21 @@ fn pass_on(
     log: &Log,
 ) -> io::Result<()> {
     let answered = lock(&shared.state).session.note_from_daemon(&message.body);
+    if let Some(request) = &answered
+        && request.method == "textDocument/definition"
+        && let Ok(answer) = serde_json::from_slice::<Value>(&message.body)
+        && let Some((answer, told)) = library::open(&answer)
+    {
+        log.line(&format!(
+            "gauge -> helper {} (answered in {} ms)",
+            logged(&message.body),
+            request.waited().as_millis()
+        ));
+        if let Some(told) = told {
+            send(output, &told, "helper -> zed", log)?;
+        }
+        return send(output, &answer, "helper -> zed", log);
+    }
     match answered {
         Some(request) => log.line(&format!(
             "gauge -> zed {} (answered in {} ms)",

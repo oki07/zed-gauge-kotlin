@@ -195,7 +195,17 @@ impl Index {
     }
 }
 
-fn skipped(folder: &str, in_src: bool) -> bool {
+/// The steps of one Kotlin source read alone, such as a library's source
+/// from its sources JAR: its texts are read as in a project, apart from
+/// constants of other files.
+pub fn steps_of(path: &Path, text: &str) -> Vec<Entry> {
+    let files = BTreeMap::from([(path.to_path_buf(), Facts::of(text))]);
+    resolve(&files).entries
+}
+
+/// Whether a folder is passed over when the project's files are looked
+/// for: a hidden one, or, outside a `src` folder, one a build writes.
+pub fn skipped(folder: &str, in_src: bool) -> bool {
     folder.starts_with('.') || (!in_src && BUILD_OUTPUTS.contains(&folder))
 }
 

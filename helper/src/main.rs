@@ -11,10 +11,13 @@
 //! runner of the project: it answers the daemon's questions about step
 //! implementations from the project's Kotlin sources.
 
+mod classfile;
+mod classpath;
 mod daemon;
 mod gauge_home;
 mod kotlin;
 mod kotlin_files;
+mod library;
 mod log;
 mod lsp;
 mod router;
@@ -22,6 +25,11 @@ mod runner;
 mod session;
 mod settings;
 mod version;
+
+/// Class files and JARs written for tests.
+#[cfg(test)]
+#[path = "../tests/support/jars.rs"]
+mod jars;
 
 /// Gauge's protocol between its daemon and a language runner, generated
 /// from `proto/` by the build script. The runner serves one of its
