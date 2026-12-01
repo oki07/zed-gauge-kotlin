@@ -207,8 +207,8 @@ fn from_editor(shared: Arc<Shared>, log: Log) {
     let _ = grace.join();
 }
 
-/// Gives the daemon a moment to exit after its input was closed, then stops
-/// it and every process it started.
+/// Gives the daemon a moment to exit after the editor closed the
+/// connection, then stops it and every process it started.
 fn stop_after_grace(shared: &Shared, log: &Log) {
     let deadline = Instant::now() + DAEMON_EXIT_GRACE;
     while Instant::now() < deadline {
@@ -217,7 +217,7 @@ fn stop_after_grace(shared: &Shared, log: &Log) {
         }
         thread::sleep(Duration::from_millis(20));
     }
-    log.line("the daemon did not exit after its input was closed; stopping it");
+    log.line("the daemon did not exit within a second after the editor left; stopping it");
     lock(&shared.state).daemon.kill_group();
 }
 
