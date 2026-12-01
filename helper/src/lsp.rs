@@ -265,9 +265,10 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
                 }
                 log.line("the editor changed a document; starting the daemon again");
             } else if changed {
+                log.line("the editor did not ask the daemon to stop; starting it again");
                 log.line(
-                    "the editor did not ask the daemon to stop, and changed a document since it \
-                     was given them; starting it again",
+                    "the editor changed a document since the daemon was given them, so this \
+                     start is not counted",
                 );
             } else {
                 restarts.retain(|at: &Instant| at.elapsed() < RESTART_WINDOW);
