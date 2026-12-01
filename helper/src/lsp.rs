@@ -11,7 +11,9 @@
 //! so that Gauge's features come back without the editor doing anything.
 //!
 //! When the daemon cannot be started, the helper shows the editor why, as
-//! an error message, and exits.
+//! an error message, and exits. When Gauge is older than the oldest this
+//! extension supports, it shows the editor that too, and runs it all the
+//! same.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
@@ -26,6 +28,7 @@ use serde_json::{Value, json};
 use crate::daemon::{self, Daemon};
 use crate::log::Log;
 use crate::session::{REPLAY_INITIALIZE_ID, Session};
+use crate::version;
 
 /// How long the daemon is given to exit by itself after the editor has
 /// closed the connection, before it and what it started are stopped.
@@ -76,10 +79,28 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         project.display()
     ));
 
+    let unsupported = check_version(gauge, &log);
+
+    // Nothing is sent to the editor before its first message, initialize:
+    // an editor shows a server's messages only from then on.
+    let first = match read_message(&mut io::stdin().lock()) {
+        Ok(Some(message)) => message,
+        Ok(None) => {
+            log.line("the editor closed the connection before it asked anything");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            log.line(&format!("reading from the editor stopped: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    // Only this thread writes to the editor.
+    let mut to_editor = io::stdout().lock();
     let (daemon, to_daemon, from_daemon) = match start(gauge, &log) {
         Ok(started) => started,
         Err(message) => {
-            show_once_asked(&message, &log);
+            log.line(&format!("zed -> helper {}", logged(&first.body)));
+            show(&mut to_editor, &message, &log);
             return ExitCode::FAILURE;
         }
     };
@@ -90,14 +111,17 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             daemon,
         }),
     });
+    pass_to_daemon(&shared, &first, &log);
+    // Shown once: not again when the daemon is started again.
+    if let Some(message) = unsupported {
+        show(&mut to_editor, &message, &log);
+    }
     thread::spawn({
         let shared = Arc::clone(&shared);
         let log = log.clone();
         move || from_editor(shared, log)
     });
 
-    // Only this thread writes to the editor.
-    let mut to_editor = io::stdout().lock();
     let mut from_daemon = BufReader::new(from_daemon);
     // When the daemon was started again, within the last RESTART_WINDOW.
     let mut restarts = VecDeque::new();
@@ -141,14 +165,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             let (daemon, mut input, output) = match start(gauge, &log) {
                 Ok(started) => started,
                 Err(message) => {
-                    if let Err(error) = send(
-                        &mut to_editor,
-                        &error_message(&message),
-                        "helper -> zed",
-                        &log,
-                    ) {
-                        log.line(&format!("writing to the editor failed: {error}"));
-                    }
+                    show(&mut to_editor, &message, &log);
                     return ExitCode::FAILURE;
                 }
             };
@@ -212,32 +229,34 @@ fn start(gauge: Option<&Path>, log: &Log) -> Result<(Daemon, ChildStdin, ChildSt
     }
 }
 
-/// Shows the editor `message` once it has asked the helper to initialize:
-/// an editor takes a server's messages from then on.
-fn show_once_asked(message: &str, log: &Log) {
-    let mut input = io::stdin().lock();
-    while let Ok(Some(request)) = read_message(&mut input) {
-        log.line(&format!("zed -> helper {}", logged(&request.body)));
-        let initialize = serde_json::from_slice::<Value>(&request.body)
-            .is_ok_and(|request| request["method"] == "initialize");
-        if initialize {
-            if let Err(error) = send(
-                &mut io::stdout().lock(),
-                &error_message(message),
-                "helper -> zed",
-                log,
-            ) {
-                log.line(&format!("writing to the editor failed: {error}"));
-            }
-            return;
+/// Reads the version of Gauge, saying in the log what was read. When the
+/// extension does not support it, gives what the user is to be told.
+fn check_version(gauge: Option<&Path>, log: &Log) -> Option<String> {
+    let asked = format!(
+        "{} --version --machine-readable",
+        gauge.unwrap_or(Path::new("gauge")).display()
+    );
+    let version = match version::query(gauge) {
+        Ok(version) => version,
+        Err(reason) => {
+            log.line(&format!("{asked} gave no version: {reason}"));
+            return None;
         }
-    }
+    };
+    log.line(&format!("{asked}: Gauge {version}"));
+    let message = version::unsupported(&version)?;
+    log.line(&message);
+    eprintln!("gauge-kotlin-helper: {message}");
+    Some(message)
 }
 
-/// An error message for the editor to show.
-fn error_message(message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "method": "window/showMessage",
-           "params": {"type": 1, "message": message}})
+/// Shows the editor `message` as an error.
+fn show(to_editor: &mut impl Write, message: &str, log: &Log) {
+    let shown = json!({"jsonrpc": "2.0", "method": "window/showMessage",
+                       "params": {"type": 1, "message": message}});
+    if let Err(error) = send(to_editor, &shown, "helper -> zed", log) {
+        log.line(&format!("writing to the editor failed: {error}"));
+    }
 }
 
 /// Passes the editor's messages to the daemon until the editor closes the
@@ -246,16 +265,7 @@ fn from_editor(shared: Arc<Shared>, log: Log) {
     let mut input = io::stdin().lock();
     loop {
         match read_message(&mut input) {
-            Ok(Some(message)) => {
-                log.line(&format!("zed -> gauge {}", logged(&message.body)));
-                let mut to_daemon = lock(&shared.to_daemon);
-                lock(&shared.state).session.note_from_editor(&message.body);
-                if let Some(daemon) = to_daemon.as_mut() {
-                    // A daemon that has stopped takes nothing more; what this
-                    // message changed is replayed to the next one.
-                    let _ = write_message(daemon, &message.header, &message.body);
-                }
-            }
+            Ok(Some(message)) => pass_to_daemon(&shared, &message, &log),
             Ok(None) => {
                 log.line("the editor closed the connection");
                 break;
@@ -276,6 +286,19 @@ fn from_editor(shared: Arc<Shared>, log: Log) {
     // Closing the daemon's input asks it to exit.
     *lock(&shared.to_daemon) = None;
     let _ = grace.join();
+}
+
+/// Passes one of the editor's messages to the daemon, and notes what it
+/// changes for a daemon started again.
+fn pass_to_daemon(shared: &Shared, message: &Message, log: &Log) {
+    log.line(&format!("zed -> gauge {}", logged(&message.body)));
+    let mut to_daemon = lock(&shared.to_daemon);
+    lock(&shared.state).session.note_from_editor(&message.body);
+    if let Some(daemon) = to_daemon.as_mut() {
+        // A daemon that has stopped takes nothing more; what this message
+        // changed is replayed to the next one.
+        let _ = write_message(daemon, &message.header, &message.body);
+    }
 }
 
 /// Gives the daemon a moment to exit after the editor closed the

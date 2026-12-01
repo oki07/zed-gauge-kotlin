@@ -23,8 +23,13 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// anything, and with `second-stops-at-once` it does so on its second start
 /// only; with `lingers`, it stays after its input ends; with `slow-restart`,
 /// a start after the first takes half a minute before it reads, as Gauge
-/// does while its runner starts.
+/// does while its runner starts. Asked for its version, it gives the one in
+/// a file `version`, else 1.6.38.
 const FAKE_GAUGE: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then
+  printf '{"version":"%s","commitHash":"","plugins":[]}' "$(cat version 2>/dev/null || echo 1.6.38)"
+  exit 0
+fi
 n=$(( $(cat starts 2>/dev/null || echo 0) + 1 ))
 echo "$n" > starts
 [ -e stops-at-once ] && exit 1
@@ -449,4 +454,95 @@ fn a_gauge_gone_when_the_daemon_stops_is_shown_to_the_editor() {
     );
     assert!(!editor.exit_status(Duration::from_secs(5)).success());
     assert_eq!(project.starts(), "1");
+}
+
+const OLD_GAUGE_TEXT: &str = "Unsupported Gauge version '0.8.5'. This version of the Gauge \
+                              for Kotlin extension only works with Gauge version >= 0.9.0.";
+
+fn is_shown(message: &Value) -> bool {
+    message["method"] == "window/showMessage"
+}
+
+/// The messages from the helper up to and with the answer with this id.
+fn until_answer(editor: &Editor, id: Value) -> Vec<Value> {
+    let mut messages = Vec::new();
+    loop {
+        let message = editor.receive();
+        let done = message["id"] == id && message.get("method").is_none();
+        messages.push(message);
+        if done {
+            return messages;
+        }
+    }
+}
+
+#[test]
+fn a_supported_gauge_is_not_shown_to_the_editor() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
+    // The daemon's answer is the first thing the editor gets.
+    assert_eq!(editor.receive()["id"], 0);
+    assert!(
+        project
+            .log()
+            .contains("gauge --version --machine-readable: Gauge 1.6.38"),
+        "{}",
+        project.log()
+    );
+}
+
+#[test]
+fn an_old_gauge_is_shown_to_the_editor_once_and_runs_all_the_same() {
+    let project = Project::new();
+    fs::write(project.path.join("version"), "0.8.5").unwrap();
+    let mut editor = Editor::start(&project);
+    editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
+    let mut messages = until_answer(&editor, json!(0));
+    let shown: Vec<_> = messages.iter().filter(|m| is_shown(m)).collect();
+    assert_eq!(
+        shown,
+        [&json!({"jsonrpc": "2.0", "method": "window/showMessage",
+                 "params": {"type": 1, "message": OLD_GAUGE_TEXT}})]
+    );
+    editor.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/ping"}));
+    messages.extend(until_answer(&editor, json!(1)));
+    assert_eq!(messages.last().unwrap()["result"], "pong from start 1");
+
+    // Not shown again when the daemon is started again.
+    editor.send(json!({"jsonrpc": "2.0", "id": 2, "method": "test/die"}));
+    messages.extend(until_answer(&editor, json!(2)));
+    editor.send(json!({"jsonrpc": "2.0", "id": 3, "method": "test/ping"}));
+    messages.extend(until_answer(&editor, json!(3)));
+    assert_eq!(messages.last().unwrap()["result"], "pong from start 2");
+    editor.send(json!({"jsonrpc": "2.0", "id": 4, "method": "shutdown"}));
+    messages.extend(until_answer(&editor, json!(4)));
+    editor.send(json!({"jsonrpc": "2.0", "method": "exit"}));
+    assert!(editor.exit_status(Duration::from_secs(5)).success());
+    messages.extend(editor.messages.try_iter());
+    assert_eq!(messages.iter().filter(|m| is_shown(m)).count(), 1);
+
+    let log = project.log();
+    assert!(
+        log.contains("gauge --version --machine-readable: Gauge 0.8.5"),
+        "{log}"
+    );
+    assert!(log.contains(OLD_GAUGE_TEXT), "{log}");
+}
+
+#[test]
+fn an_old_gauge_whose_daemon_stops_at_once_is_shown_to_the_editor() {
+    let project = Project::new();
+    fs::write(project.path.join("version"), "0.8.5").unwrap();
+    fs::write(project.path.join("stops-at-once"), "").unwrap();
+    let mut editor = Editor::start(&project);
+    editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
+    assert!(!editor.exit_status(Duration::from_secs(5)).success());
+    let messages: Vec<_> = editor.messages.iter().collect();
+    assert_eq!(
+        messages,
+        [json!({"jsonrpc": "2.0", "method": "window/showMessage",
+                "params": {"type": 1, "message": OLD_GAUGE_TEXT}})]
+    );
 }

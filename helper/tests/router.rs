@@ -22,8 +22,13 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// register a file watcher, and answers definition and workspace/symbol
 /// requests with the name of its folder. It stops its runner and exits on
 /// exit or at the end of its input. With a file `stops-at-once` in its
-/// folder it exits before reading anything.
+/// folder it exits before reading anything. Asked for its version, it gives
+/// the one in a file `version` in its folder, else 1.6.38.
 const FAKE_GAUGE: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then
+  printf '{"version":"%s","commitHash":"","plugins":[]}' "$(cat version 2>/dev/null || echo 1.6.38)"
+  exit 0
+fi
 echo started >> starts
 [ -e stops-at-once ] && exit 1
 sleep 60 </dev/null >/dev/null 2>&1 &
@@ -621,4 +626,54 @@ fn each_project_runs_the_gauge_the_settings_name() {
         fs::read_to_string(project.join("starts")).unwrap(),
         "started\n"
     );
+}
+
+const OLD_GAUGE_TEXT: &str = "Unsupported Gauge version '0.8.5'. This version of the Gauge \
+                              for Kotlin extension only works with Gauge version >= 0.9.0.";
+
+fn is_shown(message: &Value) -> bool {
+    message["method"] == "window/showMessage"
+}
+
+#[test]
+fn an_old_gauge_of_a_project_is_shown_to_zed_once_and_runs_all_the_same() {
+    let opened = Opened::new();
+    let project = opened.project("kotlin");
+    fs::write(project.join("version"), "0.8.5").unwrap();
+    let mut editor = Editor::start(&opened);
+    editor.initialize(&opened);
+    let spec = opened.uri("kotlin/specs/a.spec");
+    editor.open(&spec, "# A");
+    let shown = editor.wait_for(is_shown);
+    assert_eq!(
+        shown,
+        json!({"jsonrpc": "2.0", "method": "window/showMessage",
+               "params": {"type": 1, "message": OLD_GAUGE_TEXT}})
+    );
+    editor.definition(2, &spec);
+    assert_eq!(editor.answer(2)["result"], "answered in kotlin");
+    editor.open(&opened.uri("kotlin/specs/b.spec"), "# B");
+    editor.definition(3, &spec);
+    assert_eq!(editor.answer(3)["result"], "answered in kotlin");
+    assert!(editor.leave().success());
+    let rest: Vec<Value> = editor.messages.try_iter().collect();
+    assert!(!editor.unread.iter().chain(&rest).any(is_shown));
+    assert!(log(&project).contains(OLD_GAUGE_TEXT));
+}
+
+#[test]
+fn an_old_gauge_of_a_project_whose_daemon_stops_at_once_is_shown_to_zed() {
+    let opened = Opened::new();
+    let project = opened.project("kotlin");
+    fs::write(project.join("version"), "0.8.5").unwrap();
+    fs::write(project.join("stops-at-once"), "").unwrap();
+    let mut editor = Editor::start(&opened);
+    editor.initialize(&opened);
+    let spec = opened.uri("kotlin/specs/a.spec");
+    editor.open(&spec, "# A");
+    let shown = editor.wait_for(is_shown);
+    assert_eq!(shown["params"]["message"], OLD_GAUGE_TEXT);
+    editor.definition(2, &spec);
+    assert!(cancelled(&editor.answer(2)));
+    assert!(editor.leave().success());
 }

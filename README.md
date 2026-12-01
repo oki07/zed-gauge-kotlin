@@ -15,7 +15,7 @@ until you run `editor: restart language server`.
 
 ## Install
 
-You need Zed; Gauge, and the JDK and build tool (Maven or Gradle) your
+You need Zed; Gauge 0.9.0 or later, and the JDK and build tool (Maven or Gradle) your
 Gauge project uses, installed where
 [Gauge can find them](#where-gauges-tools-are-found); Rust installed with
 rustup; and git access to the two repositories this extension is built
@@ -150,6 +150,17 @@ then keeps "Failed to run gauge. Click to show error.", and clicking it
 opens the error with the same text; when the project is in a folder below the one you
 opened, only the message tells you, and its log
 (`logs/gauge-kotlin-helper.log`) keeps the text.
+
+When the helper starts, it asks Gauge for its version
+(`gauge --version --machine-readable`). When Gauge is older than 0.9.0,
+the first version with a language server, Zed shows an error message in
+the same place, and the log keeps it too:
+
+> Unsupported Gauge version '0.8.5'. This version of the Gauge for Kotlin
+> extension only works with Gauge version >= 0.9.0.
+
+The helper starts Gauge's daemon all the same. After updating Gauge, quit
+and reopen Zed.
 
 ## Snippets
 

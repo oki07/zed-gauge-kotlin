@@ -12,6 +12,7 @@ mod log;
 mod lsp;
 mod router;
 mod session;
+mod version;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
