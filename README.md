@@ -73,7 +73,9 @@ as a repository that keeps its Gauge tests in a folder of their own:
   Project symbols (`project symbols: toggle`) come from the project of the
   file you last worked in.
 - A file in no Gauge project keeps its colours and snippets; no daemon
-  runs for it, and nothing is written in its folder. A `manifest.json` made while Zed is open,
+  runs for it, and nothing is written in its folder. Zed starts the
+  helper for Kotlin files too, so it also runs, idle, in a Kotlin
+  project that has no Gauge project. A `manifest.json` made while Zed is open,
   in the file's folder or a folder above it, makes it part of a Gauge
   project at once, without restarting Zed. Gauge reads `manifest.json`
   when its daemon starts, so the daemon of such a project starts again
