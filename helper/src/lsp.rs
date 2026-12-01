@@ -88,6 +88,7 @@ pub fn run() -> ExitCode {
     // Only this thread writes to the editor.
     let mut to_editor = io::stdout().lock();
     let mut from_daemon = BufReader::new(from_daemon);
+    // When the daemon was started again, within the last RESTART_WINDOW.
     let mut restarts = VecDeque::new();
     loop {
         if let Err(error) = from_daemon_to_editor(&mut from_daemon, &mut to_editor, &shared, &log) {
@@ -95,58 +96,81 @@ pub fn run() -> ExitCode {
                 "passing on the daemon's messages stopped: {error}"
             ));
         }
-        let status = wait(&shared);
-        log.line(&format!("the daemon exited: {status}"));
-        // Its runner, if it outlived the daemon.
-        lock(&shared.state).daemon.kill_group();
-
+        let mut status = stopped(&shared, &log);
+        // Held until a daemon started again is up: the editor's messages
+        // wait for it.
         let mut to_daemon = lock(&shared.to_daemon);
-        let mut state = lock(&shared.state);
-        if state.session.closing {
-            return exit_code(status);
-        }
-        if !state.session.ready {
-            log.line("the daemon stopped before it answered initialize; it is not started again");
-            return ExitCode::FAILURE;
-        }
-        restarts.retain(|at: &Instant| at.elapsed() < RESTART_WINDOW);
-        if restarts.len() >= RESTART_LIMIT {
-            log.line(&format!(
-                "the daemon was started again {RESTART_LIMIT} times within {} s; \
-                 it is not started again",
-                RESTART_WINDOW.as_secs()
-            ));
-            return ExitCode::FAILURE;
-        }
-        restarts.push_back(Instant::now());
-        log.line("the editor did not ask the daemon to stop; starting it again");
-        let answers = state.session.daemon_stopped();
-        let Some((daemon, mut input, output)) = start(&log) else {
-            return ExitCode::FAILURE;
-        };
-        state.daemon = daemon;
-        let replay = state.session.replay();
-        drop(state);
-        for answer in &answers {
-            if let Err(error) = send(&mut to_editor, answer, "helper -> zed", &log) {
-                log.line(&format!("writing to the editor failed: {error}"));
+        loop {
+            let mut state = lock(&shared.state);
+            if state.session.closing {
+                return exit_code(status);
             }
+            // A first daemon that stops before it answered initialize cannot
+            // start in this project. One started again that does so was
+            // stopped while it started, and is started again within the
+            // limit below.
+            if restarts.is_empty() && !state.session.ready {
+                log.line(
+                    "the daemon stopped before it answered initialize; it is not started again",
+                );
+                return ExitCode::FAILURE;
+            }
+            restarts.retain(|at: &Instant| at.elapsed() < RESTART_WINDOW);
+            if restarts.len() >= RESTART_LIMIT {
+                log.line(&format!(
+                    "the daemon was started again {RESTART_LIMIT} times within {} s; \
+                     it is not started again",
+                    RESTART_WINDOW.as_secs()
+                ));
+                return ExitCode::FAILURE;
+            }
+            restarts.push_back(Instant::now());
+            log.line("the editor did not ask the daemon to stop; starting it again");
+            let answers = state.session.daemon_stopped();
+            let Some((daemon, mut input, output)) = start(&log) else {
+                return ExitCode::FAILURE;
+            };
+            state.daemon = daemon;
+            let replay = state.session.replay();
+            drop(state);
+            for answer in &answers {
+                if let Err(error) = send(&mut to_editor, answer, "helper -> zed", &log) {
+                    log.line(&format!("writing to the editor failed: {error}"));
+                }
+            }
+            from_daemon = BufReader::new(output);
+            let up = match replay {
+                Some(replay) => bring_up(
+                    replay,
+                    &mut input,
+                    &mut from_daemon,
+                    &mut to_editor,
+                    &shared,
+                    &log,
+                )
+                .unwrap_or_else(|error| {
+                    log.line(&format!("bringing the daemon up stopped: {error}"));
+                    false
+                }),
+                None => true,
+            };
+            if up {
+                *to_daemon = Some(input);
+                break;
+            }
+            drop(input);
+            status = stopped(&shared, &log);
         }
-        from_daemon = BufReader::new(output);
-        if let Some(replay) = replay
-            && let Err(error) = bring_up(
-                replay,
-                &mut input,
-                &mut from_daemon,
-                &mut to_editor,
-                &shared,
-                &log,
-            )
-        {
-            log.line(&format!("bringing the daemon up stopped: {error}"));
-        }
-        *to_daemon = Some(input);
     }
+}
+
+/// Waits for the daemon to exit, logs how it did, and stops its runner if
+/// that outlived it.
+fn stopped(shared: &Shared, log: &Log) -> ExitStatus {
+    let status = wait(shared);
+    log.line(&format!("the daemon exited: {status}"));
+    lock(&shared.state).daemon.kill_group();
+    status
 }
 
 /// Starts the daemon, saying in the log what happened.
@@ -280,7 +304,7 @@ fn pass_on(
 /// Brings a daemon started again to where the editor left the one before:
 /// sends it the editor's `initialize`, keeps its answer from the editor
 /// while passing on whatever else it says, then sends the rest of the
-/// replay. Returns early when the daemon's output ends.
+/// replay. False when the daemon's output ended before it answered.
 fn bring_up(
     (initialize, rest): (Value, Vec<Value>),
     to_daemon: &mut impl Write,
@@ -288,11 +312,11 @@ fn bring_up(
     to_editor: &mut impl Write,
     shared: &Shared,
     log: &Log,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     send(to_daemon, &initialize, "helper -> gauge", log)?;
     loop {
         let Some(message) = read_message(from_daemon)? else {
-            return Ok(());
+            return Ok(false);
         };
         let answer = serde_json::from_slice::<Value>(&message.body).ok();
         if let Some(answer) =
@@ -307,7 +331,7 @@ fn bring_up(
     for message in &rest {
         send(to_daemon, message, "helper -> gauge", log)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Writes a message the helper made itself, and logs it under `direction`.

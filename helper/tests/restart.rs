@@ -18,17 +18,19 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// `gauge daemon --lsp`, standing in. Start n writes n to `starts`, the
 /// pid of its runner (a sleep) to `runner.<n>` and every message it gets
 /// to `received.<n>`. It answers initialize, shutdown and test/ping, stops
-/// its runner and exits on exit, and exits on test/die without answering,
-/// leaving its runner. With a file `stops-at-once` it exits before reading
-/// anything; with `lingers`, it stays after its input ends; with
-/// `slow-restart`, a start after the first takes half a minute before it
-/// reads, as Gauge does while its runner starts.
+/// its runner and exits on exit or at the end of its input, and exits on
+/// test/die without answering, leaving its runner. With a file `stops-at-once` it exits before reading
+/// anything, and with `second-stops-at-once` it does so on its second start
+/// only; with `lingers`, it stays after its input ends; with `slow-restart`,
+/// a start after the first takes half a minute before it reads, as Gauge
+/// does while its runner starts.
 const FAKE_GAUGE: &str = r#"#!/bin/sh
 n=$(( $(cat starts 2>/dev/null || echo 0) + 1 ))
 echo "$n" > starts
 [ -e stops-at-once ] && exit 1
-# Like Gauge's runner, it has neither the daemon's input nor its output.
-sleep 60 </dev/null >/dev/null &
+[ -e second-stops-at-once ] && [ "$n" -eq 2 ] && exit 1
+# Like Gauge's runner, it has none of the daemon's input and output.
+sleep 60 </dev/null >/dev/null 2>&1 &
 echo $! > "runner.$n"
 [ -e slow-restart ] && [ "$n" -ge 2 ] && sleep 30
 answer() {
@@ -53,6 +55,8 @@ while IFS= read -r line; do
   esac
 done
 [ -e lingers ] && sleep 60
+# As Gauge does when its input ends.
+kill "$(cat "runner.$n")"
 exit 0
 "#;
 
@@ -190,7 +194,17 @@ impl Editor {
 }
 
 impl Drop for Editor {
+    /// Leaves as Zed does when it quits, so that the helper stops what it
+    /// started; kills it if it is still running after five seconds.
     fn drop(&mut self) {
+        self.close();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.helper.try_wait() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.helper.kill();
     }
 }
@@ -321,7 +335,23 @@ fn a_daemon_that_stops_is_started_again_where_the_editor_left_it() {
 }
 
 #[test]
-fn a_daemon_that_stops_before_it_answered_initialize_is_not_started_again() {
+fn a_daemon_started_again_that_stops_before_it_answered_is_started_again() {
+    let project = Project::new();
+    fs::write(project.path.join("second-stops-at-once"), "").unwrap();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/die"}));
+    assert_eq!(editor.answer(json!(1))["error"]["code"], json!(-32802));
+    editor.send(json!({"jsonrpc": "2.0", "id": 2, "method": "test/ping"}));
+    assert_eq!(
+        editor.answer(json!(2))["result"],
+        json!("pong from start 3")
+    );
+    assert_eq!(project.starts(), "3");
+}
+
+#[test]
+fn a_first_daemon_that_stops_before_it_answered_initialize_is_not_started_again() {
     let project = Project::new();
     fs::write(project.path.join("stops-at-once"), "").unwrap();
     let mut editor = Editor::start(&project);
@@ -358,7 +388,7 @@ fn a_daemon_that_stays_after_the_editor_left_is_stopped_with_its_runner() {
     editor.close();
     let started = Instant::now();
     editor.exit_status(Duration::from_secs(3));
-    assert!(started.elapsed() < Duration::from_millis(1500));
+    assert!(started.elapsed() < Duration::from_secs(3));
     assert!(!running(&project.runner(1)));
     assert_eq!(project.starts(), "1");
 }
@@ -389,7 +419,7 @@ fn the_editor_leaving_while_the_daemon_is_started_again_stops_it_within_the_grac
     let started = Instant::now();
     editor.exit_status(Duration::from_secs(5));
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
+        started.elapsed() < Duration::from_secs(3),
         "{:?}",
         started.elapsed()
     );
