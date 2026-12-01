@@ -47,6 +47,10 @@ example after `gh auth setup-git`).
 
 No settings are needed.
 
+This extension covers specifications and concepts. Zed colours and checks
+the Kotlin files that implement the steps with its own Kotlin extension;
+Zed offers to install it the first time a `.kt` file opens.
+
 ## Where Gauge's tools are found
 
 When Zed opens a project, it starts your login shell in the project
@@ -171,6 +175,14 @@ shows it. This makes step text purple in One Dark:
 A name takes `color`, `background_color`, `font_style` (`"italic"`) and
 `font_weight` (such as `700`). Give each theme you switch between, a light
 and a dark one for example, an entry of its own.
+
+## Known limits
+
+- With `allow_multiline_step = true` in a project's
+  `env/default/default.properties`, Gauge reads the lines that follow a
+  step, up to a blank line, as part of that step, but Zed colours them as
+  comments: the grammar that colours a file cannot read the project's
+  settings.
 
 ## Development
 
