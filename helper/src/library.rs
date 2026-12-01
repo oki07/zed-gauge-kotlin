@@ -389,6 +389,10 @@ fn watch(project: &Path, log: &Log, tell: &dyn Fn(Told), running: &classpath::Ru
         } else if let Some(why) = why {
             if cache.is_some() || failed.is_some() {
                 log.line(&format!("classpath: asked again: {why}"));
+            } else {
+                log.line(&format!(
+                    "classpath: asked, away from Gauge's answers: {why}"
+                ));
             }
             match ask(project, tool, cache.as_ref(), log, running) {
                 Ok(read) => {
