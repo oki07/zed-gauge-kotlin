@@ -12,4 +12,4 @@ languages = ["Gauge Specification", "Gauge Concept"]
 
 [grammars.gauge]
 repository = "https://github.com/oki07/tree-sitter-gauge"
-rev = "94b4065b71ad95740e6ef20fe28ee38a40caa9a4"
+rev = "4c154645501d877725a408a2a4114cd89f1f5775"
