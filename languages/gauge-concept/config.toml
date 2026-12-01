@@ -2,6 +2,9 @@ name = "Gauge Concept"
 grammar = "gauge_concept"
 path_suffixes = ["cpt"]
 line_comments = ["// "]
+# Enter after a step starts the next one with "* ", and Enter on a step
+# that is only "* " ends the list, as in Zed's Markdown.
+unordered_list = ["* "]
 # The snippets' prefixes start with a colon, so that no word of a step or a
 # comment matches one. Counting the colon as part of a word for completion
 # keeps a colon at the end of a word, as in "Tags:" or "following:", from
