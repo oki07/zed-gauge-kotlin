@@ -95,8 +95,9 @@ starts a new one, so the two never hold more than 20 MB.
 
 Zed colours a token by the name its language gives it, and the theme
 decides the colour of each name. Every kind of token in a specification
-or a concept has a name of its own, so you can colour one kind without
-touching the others or other languages. Until you do, a name takes the
+or a concept, apart from a heading Gauge ignores, has a name of its own,
+so you can colour one kind without touching the others or other
+languages. Until you do, a name takes the
 theme's colour for its longest leading part that the theme knows: a
 `title.scenario` is coloured as a `title`, and `text.step`, which no
 built-in theme knows, is in the editor's text colour.
