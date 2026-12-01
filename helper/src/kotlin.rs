@@ -613,15 +613,15 @@ impl Reader<'_> {
 
     fn string(&self, node: Node) -> Expr {
         let raw = self.source(node).starts_with("\"\"\"");
-        // Kotlin ends a string in quotes on its line; the grammar lets one
-        // that is not closed yet run on to the next quote.
-        if !raw && self.source(node).contains('\n') {
-            return Expr::Unread("its string is not closed on its line".into());
-        }
         let mut parts = Vec::new();
         for child in named_children(node) {
             match child.kind() {
                 "string_content" if raw => parts.push(Expr::Text(self.source(child).to_string())),
+                // Kotlin ends a string in quotes on its line; the grammar
+                // lets one that is not closed yet run on to the next quote.
+                "string_content" if self.source(child).contains('\n') => {
+                    return Expr::Unread("its string is not closed on its line".into());
+                }
                 "string_content" => match unescape(self.source(child)) {
                     Some(text) => parts.push(Expr::Text(text)),
                     None => {
@@ -1090,6 +1090,27 @@ mod tests {
                 "with {after:?} after the steps"
             );
         }
+    }
+
+    #[test]
+    fn top_level_annotations_on_their_function_s_line_or_apart_from_it() {
+        let (_root, mut index) = one("@Step(\"One line\") fun oneLine() {}\n\n\
+             @Step(\"Comment between\")\n// a comment\nfun commented() {}\n\n\
+             @Step(\"Blank line between\")\n\nfun spaced() {}\n\nclass After\n");
+        assert_eq!(
+            texts(&mut index),
+            ["Blank line between", "Comment between", "One line"]
+        );
+    }
+
+    #[test]
+    fn a_template_expression_may_span_lines() {
+        let (_root, mut index) = one(
+            "const val TEXT = \"text\"\n\nclass Steps {\n    @Step(\"A ${\n        TEXT\n    } over lines\")\n    \
+             fun a() {}\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["A text over lines"]);
+        assert!(messages(&mut index).is_empty());
     }
 
     #[test]
