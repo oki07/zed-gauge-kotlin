@@ -139,10 +139,14 @@ be read, for example
 and the steps that use that text are shown as undefined in the
 specifications. The diagnostics view lists both.
 
-A step without an implementation is underlined as an error; its
-diagnostic carries a Kotlin function to start from. Renaming a step does
-not change Kotlin files yet: Gauge's rename stops with an error that says
-so, and nothing is changed.
+A step that has neither an implementation nor a concept is underlined as
+an error, in specifications and in concepts; its diagnostic carries a
+Kotlin function to start from. The underline covers the step's line, not
+a table under it. Gauge checks the steps of a concept where a
+specification uses that concept, so a step in a concept that no
+specification uses is not marked. Renaming a step does not change Kotlin
+files yet: Gauge's rename stops with an error that says so, and nothing
+is changed.
 
 Step texts may hold any characters, such as Japanese, symbols or emoji,
 and are found, completed and underlined as English ones are. A step and
@@ -489,6 +493,11 @@ and a dark one for example, an entry of its own.
   language server while this extension's runner is in use: it reads
   Kotlin sources only, so steps implemented in Java are shown as
   undefined. `gauge run` still runs them.
+- While an `@Step(` or the quote that opens its text is not closed yet in
+  a Kotlin file, the steps of the functions below it in that file are
+  shown as undefined until it is closed. Zed closes brackets and quotes
+  as you type them, so this is seen when that is turned off or a closing
+  one is deleted.
 - A Gauge project inside the Gauge project you opened is served by the
   daemon of the one you opened.
 - Deleting `manifest.json` while Zed is open leaves the daemon running

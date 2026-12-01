@@ -492,11 +492,14 @@ impl Reader<'_> {
 
     /// The `@Step` annotations of a function.
     fn annotations(&mut self, function: Node, scope: &[String]) {
-        let annotations: Vec<Node> = named_children(function)
+        let mut annotations: Vec<Node> = named_children(function)
             .filter(|n| n.kind() == "modifiers")
             .flat_map(named_children)
             .filter(|n| n.kind() == "annotation")
             .collect();
+        for child in named_children(function).filter(|n| n.kind() != "modifiers") {
+            misplaced_annotations(child, &mut annotations);
+        }
         for annotation in annotations {
             let uses: Vec<Node> = named_children(annotation)
                 .filter(|n| matches!(n.kind(), "constructor_invocation" | "user_type"))
@@ -702,6 +705,26 @@ fn children(node: Node) -> impl Iterator<Item = Node> {
 
 fn named_children(node: Node) -> impl Iterator<Item = Node> {
     (0..node.named_child_count()).filter_map(move |i| node.named_child(i))
+}
+
+/// The annotations in `node` that are not a function's: on a type or an
+/// expression, outside the functions declared inside it. Gauge's `@Step`
+/// can annotate only a function, so the grammar puts one there only when a
+/// function above it is still being typed and has taken in the next
+/// function: after `fun` or `fun name` as its receiver type, after
+/// `fun name():` as its return type, after `fun name() =` as its body.
+/// Read with the function that took it in, the next function's step stays
+/// known while the one above it is typed.
+fn misplaced_annotations<'a>(node: Node<'a>, annotations: &mut Vec<Node<'a>>) {
+    match node.kind() {
+        "function_declaration" => {}
+        "annotation" => annotations.push(node),
+        _ => {
+            for child in named_children(node) {
+                misplaced_annotations(child, annotations);
+            }
+        }
+    }
 }
 
 /// Looks up the names the annotations use, in every source.
@@ -1390,5 +1413,27 @@ mod tests {
              @Step(\"Also kept\")\n    fun c() {}\n}\n",
         );
         assert_eq!(texts(&mut index), ["Also kept", "Kept"]);
+    }
+
+    #[test]
+    fn a_function_being_typed_keeps_the_step_of_the_function_below_it() {
+        // What Zed's buffer holds, brackets closed as typed, while a step
+        // function is typed above another one.
+        for typed in [
+            "@Step(\"Typed\") fun",
+            "@Step(\"Typed\")\n    fun",
+            "@Step(\"Typed\") fun typed",
+            "@Step(\"Typed\") fun typed():",
+            "@Step(\"Typed\") fun typed(): U",
+            "@Step(\"Typed\") fun typed() =",
+            "@Step(\"Typed\") fun typed(word: S)",
+        ] {
+            let (_root, mut index) = one(&format!(
+                "class Steps {{\n    {typed}\n\n    @Step(\"Below\")\n    fun below(count: Int) {{\n        \
+                 check(count > 0)\n    }}\n}}\n"
+            ));
+            assert_eq!(texts(&mut index), ["Below", "Typed"], "after {typed:?}");
+            assert!(messages(&mut index).is_empty(), "after {typed:?}");
+        }
     }
 }
