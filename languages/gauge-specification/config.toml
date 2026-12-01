@@ -2,6 +2,11 @@ name = "Gauge Specification"
 grammar = "gauge"
 path_suffixes = ["spec"]
 line_comments = ["// "]
+# The snippets' prefixes start with a colon, so that no word of a step or a
+# comment matches one. Counting the colon as part of a word for completion
+# keeps a colon at the end of a word, as in "Tags:" or "following:", from
+# matching one either: only a colon that starts a word does.
+completion_query_characters = [":"]
 # A quote or an angle bracket typed in a step gets its closing one, as in
 # Zed's own languages; overrides.scm names the places where it does not.
 autoclose_before = ";:.,=}])>\""

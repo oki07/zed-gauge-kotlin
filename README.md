@@ -80,28 +80,35 @@ environment when it opens the project.
 
 ## Snippets
 
-Type a prefix and accept it in the completion menu. The first placeholder
-is selected, so typing replaces it; Tab moves to the next one, and after
-the last one to the end of the snippet. To start a new specification or
-concept file, create an empty `.spec` or `.cpt` file (New File in the
-project panel) and type `specfile` or `cptfile`.
+Type a colon and a snippet's name, such as `:table:3`, and accept it in
+the completion menu; a colon alone lists them all. The names start with a
+colon so that the ordinary words of a step or a comment do not bring up a
+snippet. The first placeholder is selected, so typing replaces it; Tab
+moves to the next one, and after the last one to the end of the snippet.
+
+To start a new specification or concept file, select the `specs` folder in
+the project panel, choose New File, give the file a `.spec` or `.cpt`
+name, and type `:specfile` or `:cptfile` in it. With nothing selected, New
+File puts the file in the project's root, where Gauge does not read it:
+Gauge reads the folder named by `gauge_specs_dir` in
+`env/default/default.properties`, `specs` unless changed.
 
 In a specification:
 
-| Prefix | Inserts |
+| Name | Inserts |
 | --- | --- |
-| `specfile` | a new specification: its heading, two lines on the format, a scenario heading and one step |
-| `spec` | a specification heading over a line of `=` |
-| `sce` | a scenario heading over a line of `-` |
-| `table:1` to `table:6` | a table of 1 to 6 columns, a header and two rows, from the next line on: type it at the end of a step or on the line under it |
+| `:specfile` | a new specification: its heading, two lines on the format, a scenario heading and one step |
+| `:spec` | a specification heading over a line of `=` |
+| `:sce` | a scenario heading over a line of `-` |
+| `:table:1` to `:table:6` | a table of 1 to 6 columns, a header and two rows, from the next line on: type it at the end of a step or on the line under it |
 
 In a concept file:
 
-| Prefix | Inserts |
+| Name | Inserts |
 | --- | --- |
-| `cptfile` | a new concept file: a line on the format, a concept heading and two steps |
-| `spec` | a concept heading over a line of `=` |
-| `table:1` to `table:6` | a table of 1 to 6 columns, a header and two rows, from the next line on: type it at the end of a step or on the line under it |
+| `:cptfile` | a new concept file: a line on the format, a concept heading and two steps |
+| `:spec` | a concept heading over a line of `=` |
+| `:table:1` to `:table:6` | a table of 1 to 6 columns, a header and two rows, from the next line on: type it at the end of a step or on the line under it |
 
 ## The helper's log
 

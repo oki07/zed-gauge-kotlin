@@ -1,6 +1,6 @@
 {
   "Table of 1 column": {
-    "prefix": "table:1",
+    "prefix": ":table:1",
     "body": [
       "",
       "    |${1:HEADER}|",
@@ -9,7 +9,7 @@
     ]
   },
   "Table of 2 columns": {
-    "prefix": "table:2",
+    "prefix": ":table:2",
     "body": [
       "",
       "    |${1:HEADER}|${2:HEADER}|",
@@ -18,7 +18,7 @@
     ]
   },
   "Table of 3 columns": {
-    "prefix": "table:3",
+    "prefix": ":table:3",
     "body": [
       "",
       "    |${1:HEADER}|${2:HEADER}|${3:HEADER}|",
@@ -27,7 +27,7 @@
     ]
   },
   "Table of 4 columns": {
-    "prefix": "table:4",
+    "prefix": ":table:4",
     "body": [
       "",
       "    |${1:HEADER}|${2:HEADER}|${3:HEADER}|${4:HEADER}|",
@@ -36,7 +36,7 @@
     ]
   },
   "Table of 5 columns": {
-    "prefix": "table:5",
+    "prefix": ":table:5",
     "body": [
       "",
       "    |${1:HEADER}|${2:HEADER}|${3:HEADER}|${4:HEADER}|${5:HEADER}|",
@@ -45,7 +45,7 @@
     ]
   },
   "Table of 6 columns": {
-    "prefix": "table:6",
+    "prefix": ":table:6",
     "body": [
       "",
       "    |${1:HEADER}|${2:HEADER}|${3:HEADER}|${4:HEADER}|${5:HEADER}|${6:HEADER}|",
@@ -54,21 +54,21 @@
     ]
   },
   "Specification heading": {
-    "prefix": "spec",
+    "prefix": ":spec",
     "body": [
       "${1:SPECIFICATION_HEADING}",
       "====================="
     ]
   },
   "Scenario heading": {
-    "prefix": "sce",
+    "prefix": ":sce",
     "body": [
       "${1:SCENARIO_HEADING}",
       "----------------"
     ]
   },
   "Specification file": {
-    "prefix": "specfile",
+    "prefix": ":specfile",
     "body": [
       "${1:Specification Heading}",
       "=====================",
