@@ -5,6 +5,8 @@ schema_version = 1
 authors = ["oki07"]
 description = "Gauge specifications and concepts, for projects whose steps are written in Kotlin"
 repository = "https://github.com/oki07/zed-gauge-kotlin"
+# Zed offers the snippets of a file only in the language its name gives.
+snippets = ["snippets/gauge specification.json", "snippets/gauge concept.json"]
 
 [language_servers.gauge]
 name = "Gauge"
