@@ -37,9 +37,9 @@ example after `gh auth setup-git`).
    your build tool in the same environment.
 
 2. Clone this repository, then in Zed run `zed: install dev extension` and
-   choose the clone. Zed compiles the extension and fetches the grammar from
-   tree-sitter-gauge at the revision named in `extension.toml`, with your
-   git credentials.
+   choose the clone. Zed compiles the extension and fetches the grammars,
+   one for specifications and one for concepts, from tree-sitter-gauge at
+   the revision named in `extension.toml`, with your git credentials.
 
 3. Open a Gauge project. Zed asks whether to trust it ("Unrecognized
    Project"); choose "Trust and Continue". Zed starts language servers,
