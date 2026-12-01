@@ -35,17 +35,18 @@ pub struct Daemon {
 
 impl Daemon {
     /// Starts the daemon in the current directory, with the helper's
-    /// environment and, when given, `gauge_home` as its Gauge home: `gauge`
-    /// as the editor's settings name it, as it is, else `gauge` on PATH.
-    /// Gives its input and output.
+    /// environment and `gauge_home` as its Gauge home (none: no GAUGE_HOME):
+    /// `gauge` as the editor's settings name it, else `gauge` on PATH. Gives
+    /// its input and output.
     pub fn start(
         gauge: Option<&Path>,
         gauge_home: Option<&Path>,
     ) -> io::Result<(Daemon, ChildStdin, ChildStdout)> {
         let mut command = Command::new(gauge.unwrap_or(Path::new("gauge")));
-        if let Some(gauge_home) = gauge_home {
-            command.env("GAUGE_HOME", gauge_home);
-        }
+        match gauge_home {
+            Some(gauge_home) => command.env("GAUGE_HOME", gauge_home),
+            None => command.env_remove("GAUGE_HOME"),
+        };
         let mut child = command
             .args(["daemon", "--lsp"])
             .process_group(0)

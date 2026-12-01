@@ -25,13 +25,20 @@ pub struct Query {
 
 impl Query {
     /// Asks `gauge`, as the editor's settings name it, else `gauge` on
-    /// PATH, for its version, and gives `answer`, from another thread, the
-    /// version as Gauge prints it, or why none was read.
+    /// PATH, with `gauge_home` as its Gauge home (none: no GAUGE_HOME), for
+    /// its version, and gives `answer`, from another thread, the version as
+    /// Gauge prints it, or why none was read.
     pub fn start(
         gauge: Option<&Path>,
+        gauge_home: Option<&Path>,
         answer: impl FnOnce(Result<String, String>) + Send + 'static,
     ) -> Query {
-        let spawned = Command::new(gauge.unwrap_or(Path::new("gauge")))
+        let mut command = Command::new(gauge.unwrap_or(Path::new("gauge")));
+        match gauge_home {
+            Some(gauge_home) => command.env("GAUGE_HOME", gauge_home),
+            None => command.env_remove("GAUGE_HOME"),
+        };
+        let spawned = command
             .args(["--version", "--machine-readable"])
             .process_group(0)
             .stdin(Stdio::null())

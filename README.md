@@ -188,10 +188,12 @@ To use a `gauge` that is not on the `PATH`, give its full path in Zed's
 }
 ```
 
-The path is used as it is, with no `~` expanded; an empty one counts as
+A leading `~` stands for your home folder. A relative path is taken from
+the Gauge project's folder, the one that holds `manifest.json`, and a bare
+name such as `gauge` is looked up on the `PATH`; an empty one counts as
 none. Do not use `lsp.gauge.binary.path` for this: that one replaces
-`gauge-kotlin-helper` itself. The setting is read when Zed starts the
-language server, so after changing it quit and reopen Zed.
+`gauge-kotlin-helper` itself. To apply a change, see
+[Changing a setting](#changing-a-setting).
 
 When `gauge` cannot be started, Zed shows the reason as an error message
 from Gauge, at the bottom right, when the first specification or concept
@@ -263,12 +265,23 @@ language server another one, name it in Zed's `settings.json`, beside
 }
 ```
 
-Give its full path: no `~` is expanded, and an empty one counts as none.
-It takes the place of the `GAUGE_HOME` of your shell for the helper and
-every Gauge it starts, and the daemon gets that home's configuration and
-plugins, with the helper in place of the Java runner
-([above](#kotlin-step-implementations)). The setting is read when Zed
-starts the language server, so after changing it quit and reopen Zed.
+A leading `~` stands for your home folder, and a relative path is taken
+from the Gauge project's folder, the one that holds `manifest.json`; an
+empty one counts as none. It takes the place of the `GAUGE_HOME` of your
+shell for the helper and every Gauge it starts, and the daemon gets that
+home's configuration and plugins, with the helper in place of the Java
+runner ([above](#kotlin-step-implementations)).
+
+When the folder does not exist, Zed shows an error message that names it,
+at the bottom right, when the first specification or concept of the
+project opens, for example:
+
+> Cannot use the Gauge home `/Users/you/gauge-home` set as
+> `lsp.gauge.settings.gauge_home` in Zed's settings: No such file or
+> directory (os error 2). Gauge uses `/Users/you/.gauge` instead.
+
+The folder is not made. The language server then works as if the setting
+were not there, with the `GAUGE_HOME` of your shell, else `~/.gauge`.
 
 Both settings, `gauge_path` and `gauge_home`, are for the language server
 alone: Zed's tasks cannot read them. A `gauge` command run in Zed's

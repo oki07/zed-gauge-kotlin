@@ -13,7 +13,8 @@
 //! When the daemon cannot be started, the helper shows the editor why, as
 //! an error message, and exits. When Gauge is older than the oldest this
 //! extension supports, it shows the editor that too, and runs it all the
-//! same. When the daemon exits with an error, unasked, after it printed
+//! same; and when the Gauge home the editor's settings name is not a folder,
+//! it shows that, and runs Gauge with the user's own Gauge home. When the daemon exits with an error, unasked, after it printed
 //! something, the helper shows the editor what it printed, and where to
 //! report it, before it starts it again.
 
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::daemon::{self, Daemon, Versions};
-use crate::gauge_home::GaugeHome;
+use crate::gauge_home::{self, GaugeHome};
 use crate::kotlin_files::{self, KotlinFiles};
 use crate::log::Log;
 use crate::session::{REPLAY_INITIALIZE_ID, Session};
@@ -120,8 +121,20 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         env!("CARGO_PKG_VERSION"),
         project.display()
     ));
+    // When the settings name a Gauge home that is not a folder, the user is
+    // told so once the editor has asked something, and not again when the
+    // daemon is started again.
+    let (users, unusable_home) = gauge_home::users();
+    if let Some(message) = &unusable_home {
+        log.line(message);
+        eprintln!("gauge-kotlin-helper: {message}");
+    }
+    let made = match &users {
+        Ok(users) => GaugeHome::make(users),
+        Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
+    };
     // Kept until the helper exits, for every daemon it starts.
-    let gauge_home = match GaugeHome::make() {
+    let gauge_home = match made {
         Ok(home) => {
             log.line(&format!(
                 "the daemon's Gauge home, which links the configuration and plugins of {} \
@@ -141,7 +154,11 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             None
         }
     };
-    let gauge_home = gauge_home.as_ref().map(GaugeHome::path);
+    let users = users.ok();
+    let gauge_home = gauge_home
+        .as_ref()
+        .map(GaugeHome::path)
+        .or(users.as_deref());
     let kotlin = KotlinFiles::start(project.clone(), log.clone());
 
     let (events, from_editor_and_gauge) = mpsc::channel();
@@ -149,7 +166,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         "{} --version --machine-readable",
         gauge.unwrap_or(Path::new("gauge")).display()
     );
-    let query = version::Query::start(gauge, {
+    let query = version::Query::start(gauge, users.as_deref(), {
         let events = events.clone();
         move |answer| {
             let _ = events.send(Event::Version(answer));
@@ -176,7 +193,9 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         Ok(started) => started,
         Err(message) => {
             log.line(&format!("zed -> helper {}", logged(&first.body)));
-            show(&mut to_editor, &message, &log);
+            for message in unusable_home.iter().chain([&message]) {
+                show(&mut to_editor, message, &log);
+            }
             return ExitCode::FAILURE;
         }
     };
@@ -192,8 +211,8 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         from_editor_one(&shared, &kotlin, &mut to_editor, message, &log);
     }
     // Shown once: not again when the daemon is started again.
-    if let Some(message) = unsupported {
-        show(&mut to_editor, &message, &log);
+    for message in unusable_home.iter().chain(&unsupported) {
+        show(&mut to_editor, message, &log);
     }
     thread::spawn({
         let shared = Arc::clone(&shared);

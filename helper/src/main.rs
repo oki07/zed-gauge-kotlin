@@ -20,6 +20,7 @@ mod lsp;
 mod router;
 mod runner;
 mod session;
+mod settings;
 mod version;
 
 /// Gauge's protocol between its daemon and a language runner, generated
@@ -30,7 +31,7 @@ mod gauge_messages {
     tonic::include_proto!("gauge.messages");
 }
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
@@ -43,7 +44,15 @@ const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
          Gauge project below it that the editor opens a document of
 
   --gauge <path>
-         the Gauge executable, used as it is; without it, `gauge` on PATH
+         the Gauge executable, with a leading ~ read as the user's home;
+         without it, `gauge` on PATH
+
+  GAUGE_HOME
+         the user's Gauge home, else ~/.gauge. When
+         GAUGE_KOTLIN_SHELL_GAUGE_HOME is set too, GAUGE_HOME is the one the
+         editor's settings name and that one the shell's (empty for none):
+         a leading ~ in GAUGE_HOME is read as the user's home, and when it
+         is not a folder, the editor is told and the shell's is used
 
   runner started by `gauge daemon --lsp` as the runner of the Gauge project
          in GAUGE_PROJECT_ROOT: answers the daemon's questions about step
@@ -58,7 +67,10 @@ fn main() -> ExitCode {
         .as_slice()
     {
         ["lsp", rest @ ..] if matches!(rest, [] | ["--gauge", _]) => {
-            let gauge = rest.get(1).map(PathBuf::from);
+            let home = std::env::var_os("HOME");
+            let gauge = rest
+                .get(1)
+                .map(|gauge| settings::path(gauge.as_ref(), home.as_deref()));
             if Path::new(router::MANIFEST).is_file() {
                 lsp::run(gauge)
             } else {

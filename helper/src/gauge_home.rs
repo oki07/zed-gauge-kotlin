@@ -9,6 +9,12 @@
 //! linked, and in place of the plugin `java` a plugin file that starts this
 //! program's `runner`. Only the daemon sees it: `gauge run` keeps the user's
 //! Gauge home and runs specifications with Gauge's Java runner.
+//!
+//! The user's Gauge home is the one Zed's settings name, when they name one
+//! (`lsp.gauge.settings.gauge_home`). The extension then puts it in
+//! GAUGE_HOME and the shell's own in [`SHELL_GAUGE_HOME`], since Gauge makes
+//! a home that does not exist: a home the settings name that is not a
+//! folder is not given to Gauge, and the shell's is used instead.
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
@@ -17,6 +23,15 @@ use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+
+use crate::settings;
+
+/// The setting that names the user's Gauge home.
+const SETTING: &str = "lsp.gauge.settings.gauge_home";
+
+/// Where the extension keeps the shell's GAUGE_HOME, empty when the shell has
+/// none, when it puts the Gauge home Zed's settings name in GAUGE_HOME.
+const SHELL_GAUGE_HOME: &str = "GAUGE_KOTLIN_SHELL_GAUGE_HOME";
 
 /// The language of the projects whose runner is replaced.
 const LANGUAGE: &str = "java";
@@ -34,9 +49,9 @@ pub struct GaugeHome {
 
 impl GaugeHome {
     /// Makes the Gauge home in the system's folder for temporary files,
-    /// readable by the user alone, from the user's own Gauge home.
-    pub fn make() -> io::Result<GaugeHome> {
-        let users = users_gauge_home()?;
+    /// readable by the user alone, from the user's own Gauge home, `users`.
+    pub fn make(users: &Path) -> io::Result<GaugeHome> {
+        let users = users.to_path_buf();
         let helper = std::env::current_exe()?;
         let base = std::env::temp_dir();
         remove_left_behind(&base);
@@ -60,8 +75,7 @@ impl GaugeHome {
         &self.path
     }
 
-    /// The user's Gauge home whose configuration and plugins it links:
-    /// GAUGE_HOME, else `~/.gauge`.
+    /// The user's Gauge home whose configuration and plugins it links.
     pub fn users(&self) -> &Path {
         &self.users
     }
@@ -138,9 +152,44 @@ fn helper_of(name: &str) -> Option<libc::pid_t> {
     pid.parse().ok().filter(|pid| *pid > 0)
 }
 
-/// The user's Gauge home, where Gauge itself looks for it.
-fn users_gauge_home() -> io::Result<PathBuf> {
-    users_gauge_home_from(std::env::var_os("GAUGE_HOME"), std::env::var_os("HOME"))
+/// The user's Gauge home, where Gauge itself looks for it: GAUGE_HOME, else
+/// `~/.gauge`. When GAUGE_HOME comes from Zed's settings, a leading `~` in it
+/// is the user's home, and when it is not a folder, the shell's GAUGE_HOME is
+/// taken in its place and the user is to be told so: gives that too.
+pub fn users() -> (io::Result<PathBuf>, Option<String>) {
+    users_from(
+        std::env::var_os("GAUGE_HOME"),
+        std::env::var_os(SHELL_GAUGE_HOME),
+        std::env::var_os("HOME"),
+    )
+}
+
+fn users_from(
+    gauge_home: Option<OsString>,
+    shell: Option<OsString>,
+    home: Option<OsString>,
+) -> (io::Result<PathBuf>, Option<String>) {
+    let (shell, set) = match (shell, gauge_home.filter(|path| !path.is_empty())) {
+        (Some(shell), Some(set)) => (shell, set),
+        (_, gauge_home) => return (users_gauge_home_from(gauge_home, home), None),
+    };
+    let set = std::path::absolute(settings::path(&set, home.as_deref()))
+        .unwrap_or_else(|_| PathBuf::from(&set));
+    let unusable = match fs::metadata(&set) {
+        Ok(found) if found.is_dir() => return (Ok(set), None),
+        Ok(_) => io::Error::from_raw_os_error(libc::ENOTDIR),
+        Err(error) => error,
+    };
+    let users = users_gauge_home_from(Some(shell), home);
+    let instead = match &users {
+        Ok(users) => format!(" Gauge uses `{}` instead.", users.display()),
+        Err(_) => String::new(),
+    };
+    let message = format!(
+        "Cannot use the Gauge home `{}` set as `{SETTING}` in Zed's settings: {unusable}.{instead}",
+        set.display()
+    );
+    (users, Some(message))
 }
 
 fn users_gauge_home_from(
@@ -173,6 +222,65 @@ mod tests {
             Path::new("/Users/demo/.gauge")
         );
         assert!(users_gauge_home_from(None, None).is_err());
+    }
+
+    #[test]
+    fn the_gauge_home_the_settings_name_is_used_when_it_is_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = dir.path().join("named");
+        fs::create_dir(&named).unwrap();
+        let some = |path: &Path| Some(path.as_os_str().to_os_string());
+        let (users, message) = users_from(some(&named), some(Path::new("")), some(dir.path()));
+        assert_eq!(users.unwrap(), named);
+        assert_eq!(message, None);
+        // A leading `~` is the user's home.
+        let (users, message) = users_from(
+            Some("~/named".into()),
+            some(Path::new("/shell")),
+            some(dir.path()),
+        );
+        assert_eq!(users.unwrap(), named);
+        assert_eq!(message, None);
+        let (users, _) = users_from(Some("~".into()), some(Path::new("")), some(&named));
+        assert_eq!(users.unwrap(), named);
+    }
+
+    #[test]
+    fn a_gauge_home_the_settings_name_that_is_not_a_folder_gives_way_to_the_shells() {
+        let dir = tempfile::tempdir().unwrap();
+        let some = |path: &Path| Some(path.as_os_str().to_os_string());
+        let missing = dir.path().join("missing");
+        let (users, message) = users_from(
+            some(&missing),
+            some(Path::new("")),
+            some(Path::new("/Users/demo")),
+        );
+        assert_eq!(users.unwrap(), Path::new("/Users/demo/.gauge"));
+        assert_eq!(
+            message.unwrap(),
+            format!(
+                "Cannot use the Gauge home `{}` set as `lsp.gauge.settings.gauge_home` in \
+                 Zed's settings: No such file or directory (os error 2). Gauge uses \
+                 `/Users/demo/.gauge` instead.",
+                missing.display()
+            )
+        );
+        assert!(!missing.exists());
+        let file = dir.path().join("a-file");
+        fs::write(&file, "").unwrap();
+        let (users, message) = users_from(
+            Some("~/a-file".into()),
+            some(Path::new("/shell/home")),
+            some(dir.path()),
+        );
+        assert_eq!(users.unwrap(), Path::new("/shell/home"));
+        assert!(
+            message.as_ref().unwrap().contains(&format!(
+                "`{}` set as `lsp.gauge.settings.gauge_home` in Zed's settings: Not a directory",
+                file.display()
+            )),
+            "{message:?}"
+        );
     }
 
     #[test]

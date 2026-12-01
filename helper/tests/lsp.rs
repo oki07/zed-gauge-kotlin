@@ -298,3 +298,134 @@ fn the_daemon_gets_the_plugins_and_configuration_of_the_gauge_home_in_gauge_home
         "{log}"
     );
 }
+
+/// A `gauge` that, as Gauge does, makes its home's configuration when it is
+/// missing, answers `--version`, and as the daemon records where the plugin
+/// `xml-report` of its Gauge home links to, then echoes its input.
+fn gauge_that_makes_its_home(gauge: &Path) {
+    fs::create_dir_all(gauge.parent().unwrap()).unwrap();
+    fs::write(
+        gauge,
+        "#!/bin/sh\nmkdir -p \"$GAUGE_HOME/config\"\n\
+         [ \"$1\" = daemon ] || { echo '{\"version\":\"1.6.38\"}'; exit 0; }\n\
+         readlink \"$GAUGE_HOME/plugins/xml-report\" > xml-report\n\
+         exec cat\n",
+    )
+    .unwrap();
+    fs::set_permissions(gauge, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Starts the helper in `project` with `args` after `lsp` and `env`, sends
+/// Zed's initialize, reads `count` messages, leaves, and gives the messages
+/// once the helper has exited.
+fn initialize_with(
+    project: &Path,
+    args: &[&str],
+    env: &[(&str, &Path)],
+    count: usize,
+) -> Vec<String> {
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .args(args)
+        .current_dir(project)
+        .env("PATH", "/usr/bin:/bin")
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    input
+        .write_all(&frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        ))
+        .unwrap();
+    input.flush().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let messages = (0..count).map(|_| read_frame(&mut output)).collect();
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+    messages
+}
+
+#[test]
+fn a_gauge_home_the_settings_name_that_does_not_exist_is_shown_and_not_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    let user = dir.path().join("user");
+    let shell = dir.path().join("shell-home");
+    fs::create_dir_all(shell.join("plugins/xml-report/0.5.3")).unwrap();
+    let gauge = dir.path().join("bin/gauge");
+    gauge_that_makes_its_home(&gauge);
+    let missing = dir.path().join("missing-home");
+
+    let messages = initialize_with(
+        &project,
+        &["--gauge", gauge.to_str().unwrap()],
+        &[
+            ("HOME", &user),
+            ("GAUGE_HOME", &missing),
+            ("GAUGE_KOTLIN_SHELL_GAUGE_HOME", &shell),
+        ],
+        2,
+    );
+    let text = format!(
+        "Cannot use the Gauge home `{}` set as `lsp.gauge.settings.gauge_home` in Zed's \
+         settings: No such file or directory (os error 2). Gauge uses `{}` instead.",
+        missing.display(),
+        shell.display()
+    );
+    assert!(messages.contains(&error_message(&text)), "{messages:?}");
+    // The daemon runs all the same, from the shell's Gauge home.
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains(r#""method":"initialize""#)),
+        "{messages:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("xml-report"))
+            .unwrap()
+            .trim(),
+        shell.join("plugins/xml-report").to_str().unwrap()
+    );
+    assert!(!missing.exists());
+    let log = fs::read_to_string(project.join("logs/gauge-kotlin-helper.log")).unwrap();
+    assert!(log.contains(&text), "{log}");
+}
+
+#[test]
+fn a_leading_tilde_in_the_settings_is_the_users_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    let user = dir.path().join("user");
+    fs::create_dir_all(user.join("gauge-home/plugins/xml-report/0.5.3")).unwrap();
+    gauge_that_makes_its_home(&user.join("tools/gauge"));
+
+    let messages = initialize_with(
+        &project,
+        &["--gauge", "~/tools/gauge"],
+        &[
+            ("HOME", &user),
+            ("GAUGE_HOME", Path::new("~/gauge-home")),
+            ("GAUGE_KOTLIN_SHELL_GAUGE_HOME", Path::new("")),
+        ],
+        1,
+    );
+    assert!(
+        messages[0].contains(r#""method":"initialize""#),
+        "{messages:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("xml-report"))
+            .unwrap()
+            .trim(),
+        user.join("gauge-home/plugins/xml-report").to_str().unwrap()
+    );
+    assert!(!project.join("~").exists());
+}

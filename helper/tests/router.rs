@@ -674,6 +674,53 @@ fn each_project_s_daemon_gets_the_plugins_of_the_gauge_home_in_gauge_home() {
     );
 }
 
+#[test]
+fn a_gauge_home_the_settings_name_that_does_not_exist_is_shown_to_zed_and_not_made() {
+    let opened = Opened::new();
+    let missing = opened.root.parent().unwrap().join("missing-home");
+    let shell = opened.root.parent().unwrap().join("shell-home");
+    fs::create_dir_all(shell.join("plugins/xml-report/0.5.3")).unwrap();
+    // The stand-in first makes its home's configuration, as Gauge does when
+    // it is missing.
+    let gauge = opened.bin.join("gauge");
+    fs::rename(&gauge, opened.bin.join("fake-gauge")).unwrap();
+    fs::write(
+        &gauge,
+        format!(
+            "#!/bin/sh\nmkdir -p \"$GAUGE_HOME/config\"\nexec {} \"$@\"\n",
+            opened.bin.join("fake-gauge").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&gauge, fs::Permissions::from_mode(0o755)).unwrap();
+    opened.project("kotlin");
+    let mut editor = Editor::start_with(
+        &opened,
+        &[],
+        &[
+            ("GAUGE_HOME", &missing),
+            ("GAUGE_KOTLIN_SHELL_GAUGE_HOME", &shell),
+        ],
+    );
+    editor.initialize(&opened);
+    let spec = opened.uri("kotlin/specs/a.spec");
+    editor.open(&spec, "# A");
+    let shown = editor.wait_for(is_shown);
+    assert_eq!(shown["params"]["type"], 1);
+    let text = shown["params"]["message"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "Cannot use the Gauge home `{}` set as `lsp.gauge.settings.gauge_home`",
+            missing.display()
+        )),
+        "{text}"
+    );
+    editor.definition(2, &spec);
+    assert_eq!(editor.answer(2)["result"], "answered in kotlin");
+    assert!(editor.leave().success());
+    assert!(!missing.exists());
+}
+
 const OLD_GAUGE_TEXT: &str = "Unsupported Gauge version '0.8.5'. This version of the Gauge \
                               for Kotlin extension only works with Gauge version >= 0.9.0.";
 
