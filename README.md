@@ -93,7 +93,7 @@ In a specification:
 | `specfile` | a new specification: its heading, two lines on the format, a scenario heading and one step |
 | `spec` | a specification heading over a line of `=` |
 | `sce` | a scenario heading over a line of `-` |
-| `table:1` to `table:6` | an indented table of 1 to 6 columns: a header and two rows |
+| `table:1` to `table:6` | a table of 1 to 6 columns: a header and two rows |
 
 In a concept file:
 
@@ -101,7 +101,7 @@ In a concept file:
 | --- | --- |
 | `cptfile` | a new concept file: a line on the format, a concept heading and two steps |
 | `spec` | a concept heading over a line of `=` |
-| `table:1` to `table:6` | an indented table of 1 to 6 columns: a header and two rows |
+| `table:1` to `table:6` | a table of 1 to 6 columns: a header and two rows |
 
 ## The helper's log
 
