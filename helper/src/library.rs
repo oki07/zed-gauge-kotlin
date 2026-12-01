@@ -58,6 +58,9 @@ pub struct Step {
     pub aliases: Vec<String>,
     /// The class's name with dots.
     pub class: String,
+    /// The name of the file the class was compiled from, such as
+    /// `Steps.kt`.
+    pub source_file: Option<String>,
     /// The JAR or class folder the class is in.
     pub container: PathBuf,
     /// Where the method is: `<jar>!/<entry>`, its source in a sources JAR
@@ -269,6 +272,7 @@ fn steps_of_method(container: &Path, method: &Value) -> Vec<Step> {
             value: kotlin::step_value(text),
             aliases: aliases.clone(),
             class: method["class"].as_str().unwrap_or_default().to_string(),
+            source_file: method["source"].as_str().map(str::to_string),
             container: container.to_path_buf(),
             location: method["location"].as_str().unwrap_or_default().to_string(),
             range,
@@ -397,8 +401,7 @@ fn watch(project: &Path, log: &Log, tell: &dyn Fn(Told), running: &classpath::Ru
             match ask(project, tool, cache.as_ref(), log, running) {
                 Ok(read) => {
                     failed = None;
-                    store(&file, cache.as_ref(), read, log, tell);
-                    cache = Cache::load(&file);
+                    cache = Some(store(&file, cache.as_ref(), read, log, tell));
                 }
                 Err(failure) => {
                     let message = failure.message(project);
@@ -426,8 +429,7 @@ fn watch(project: &Path, log: &Log, tell: &dyn Fn(Told), running: &classpath::Ru
                 list(&changed),
                 started.elapsed().as_millis()
             ));
-            store(&file, cache.as_ref(), read, log, tell);
-            cache = Cache::load(&file);
+            cache = Some(store(&file, cache.as_ref(), read, log, tell));
         }
         thread::sleep(POLL);
     }
@@ -531,19 +533,21 @@ fn ask(
 }
 
 /// Keeps what was read, and tells when the steps changed.
-fn store(file: &Path, old: Option<&Cache>, read: Cache, log: &Log, tell: &dyn Fn(Told)) {
+/// Keeps what was read, and tells when the steps changed. What cannot be
+/// written is still what the next poll compares with, so that the build
+/// tool is not asked again for it; the runner then does not get it.
+fn store(file: &Path, old: Option<&Cache>, read: Cache, log: &Log, tell: &dyn Fn(Told)) -> Cache {
     let before = old.map(Cache::steps).unwrap_or_default();
     let after = read.steps();
-    if let Err(error) = read.save(file) {
-        log.line(&format!(
-            "library steps: cannot keep them in {}: {error}",
+    match read.save(file) {
+        Err(error) => log.line(&format!(
+            "library steps: cannot keep them in {}, so Gauge does not get them: {error}",
             file.display()
-        ));
-        return;
+        )),
+        Ok(()) if before != after => tell(Told::Changed(file.to_path_buf())),
+        Ok(()) => {}
     }
-    if before != after {
-        tell(Told::Changed(file.to_path_buf()));
-    }
+    read
 }
 
 fn inside(project: &Path, path: &Path) -> bool {
@@ -871,6 +875,7 @@ fn method(
 ) -> Value {
     json!({
         "class": class.name,
+        "source": class.source_file,
         "method": step.name,
         "texts": step.texts,
         "location": location,
@@ -912,7 +917,7 @@ fn open_in(answer: &Value, cache: Option<&Path>) -> Option<(Value, Option<Value>
         } else {
             format!(
                 "No source to open: this step is implemented in the class {class} of {}, \
-                 and no sources JAR is beside it.",
+                 whose source is not in a sources JAR beside it.",
                 container.display()
             )
         };
@@ -1199,7 +1204,7 @@ mod tests {
             told["params"]["message"],
             format!(
                 "No source to open: this step is implemented in the class com.example.LibSteps \
-                 of {}, and no sources JAR is beside it.",
+                 of {}, whose source is not in a sources JAR beside it.",
                 jar.display()
             )
         );

@@ -509,7 +509,7 @@ fn a_definition_inside_a_jar_opens_its_source_or_says_where_the_step_is() {
         told["params"]["message"],
         format!(
             "No source to open: this step is implemented in the class com.example.LibSteps of \
-             {}, and no sources JAR is beside it.",
+             {}, whose source is not in a sources JAR beside it.",
             project.at(LIB).display()
         )
     );
@@ -624,4 +624,120 @@ async fn the_runner_answers_with_the_library_steps_the_lsp_helper_read() {
         "{}",
         project.log()
     );
+}
+
+#[tokio::test]
+async fn a_library_built_from_the_project_s_own_sources_is_not_counted_twice() {
+    // A module beside the project's, installed as a JAR: its Kotlin sources
+    // are the project's too.
+    let installed = "m2/com/example/shared/1.0/shared-1.0.jar";
+    let project = Project::new(&[installed, LIB]);
+    let class = jars::class(
+        "warehouse/shared/StockKt",
+        "Stock.kt",
+        &[("stock", &["Stock <n>"], 4)],
+    );
+    jars::jar(
+        &project.at(installed),
+        &[("warehouse/shared/StockKt.class", &class)],
+    );
+    library(&project.at(LIB), &["Greet <name>"]);
+    let sources = project.path.join("shared/src/main/kotlin");
+    fs::create_dir_all(&sources).unwrap();
+    fs::write(
+        sources.join("Stock.kt"),
+        "package warehouse.shared\n\nimport com.thoughtworks.gauge.Step\n\n\
+         @Step(\"Stock <n>\")\nfun stock(n: Int) {\n}\n",
+    )
+    .unwrap();
+    let helper = Helper::start(&project);
+    eventually("the library steps are read", || project.told_changed() == 1);
+    helper.leave();
+
+    let mut runner = Command::new(HELPER)
+        .arg("runner")
+        .env("GAUGE_PROJECT_ROOT", &project.path)
+        .env("HOME", project.dir.path())
+        .env("XDG_CACHE_HOME", project.cache())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(runner.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let port = line.trim().strip_prefix("Listening on port:").unwrap();
+    let mut client = RunnerClient::connect(format!("http://127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    for (value, text) in [("Stock {}", "Stock <n>"), ("Greet {}", "Greet <name>")] {
+        let answer = client
+            .validate_step(StepValidateRequest {
+                step_text: value.into(),
+                number_of_parameters: 1,
+                step_value: Some(step_value(text)),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(answer.is_valid, "{value}: {}", answer.error_message);
+    }
+    let place = client
+        .get_step_name(StepNameRequest {
+            step_value: "Stock {}".into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        Path::new(&place.file_name),
+        fs::canonicalize(&sources)
+            .unwrap()
+            .join("Stock.kt")
+            .strip_prefix(fs::canonicalize(&project.path).unwrap())
+            .map(|relative| project.path.join(relative))
+            .unwrap()
+    );
+    let _ = client.kill(KillProcessRequest {}).await;
+    runner.wait().unwrap();
+}
+
+#[test]
+fn what_cannot_be_kept_is_not_asked_for_again() {
+    let project = Project::new(&[LIB]);
+    library(&project.at(LIB), &["Greet <name>"]);
+    // A file where the cache folder would be.
+    fs::write(project.cache(), "").unwrap();
+    let helper = Helper::start(&project);
+    eventually("the library steps are read", || {
+        project
+            .log()
+            .contains("library steps: cannot keep them in ")
+    });
+    thread::sleep(Duration::from_secs(5));
+    helper.leave();
+    assert_eq!(project.mvn_runs(), 1);
+}
+
+#[test]
+fn a_build_tool_still_asked_is_stopped_when_zed_leaves() {
+    let project = Project::new(&[LIB]);
+    library(&project.at(LIB), &["Greet <name>"]);
+    // A `mvn` that takes long, and says which process it is.
+    let mvn = project.at("bin/mvn");
+    fs::write(&mvn, "#!/bin/sh\necho $$ > mvn-pid\nexec sleep 60\n").unwrap();
+    let helper = Helper::start(&project);
+    eventually("the build tool is asked", || {
+        project.path.join("mvn-pid").exists()
+    });
+    let pid: i32 = fs::read_to_string(project.path.join("mvn-pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    helper.leave();
+    // SAFETY: kill(2) with signal 0 only asks whether the process exists.
+    eventually("the build tool is stopped", || unsafe {
+        libc::kill(pid, 0) == -1
+    });
 }

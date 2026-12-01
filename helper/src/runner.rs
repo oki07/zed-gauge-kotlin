@@ -163,7 +163,9 @@ impl Service {
     }
 
     /// The steps of the project's libraries, as the `lsp` helper last read
-    /// them.
+    /// them, apart from those compiled from the project's own Kotlin
+    /// sources, such as a module's beside the project's: the sources are
+    /// read instead.
     fn library(&self) -> Vec<library::Step> {
         let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         let (steps, read) = library.current();
@@ -175,7 +177,21 @@ impl Service {
                 file.display()
             ));
         }
+        drop(library);
+        let index = self.index();
         steps
+            .into_iter()
+            .filter(|step| {
+                let package = step
+                    .class
+                    .rsplit_once('.')
+                    .map_or("", |(package, _)| package);
+                !step
+                    .source_file
+                    .as_deref()
+                    .is_some_and(|file| index.has_source(package, file))
+            })
+            .collect()
     }
 
     fn answered(&self, what: &str, started: Instant) {

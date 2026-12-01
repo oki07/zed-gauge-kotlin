@@ -190,6 +190,16 @@ impl Index {
         self.files.keys().map(PathBuf::as_path)
     }
 
+    /// Whether one of the sources is the file `file_name` of the package
+    /// `package` (names joined with dots): a class compiled from it is the
+    /// project's own.
+    pub fn has_source(&self, package: &str, file_name: &str) -> bool {
+        self.files.iter().any(|(path, facts)| {
+            path.file_name().is_some_and(|name| name == file_name)
+                && facts.package.join(".") == package
+        })
+    }
+
     pub fn steps(&mut self) -> &Steps {
         self.steps.get_or_insert_with(|| resolve(&self.files))
     }
