@@ -1428,12 +1428,19 @@ mod tests {
             "@Step(\"Typed\") fun typed() =",
             "@Step(\"Typed\") fun typed(word: S)",
         ] {
-            let (_root, mut index) = one(&format!(
-                "class Steps {{\n    {typed}\n\n    @Step(\"Below\")\n    fun below(count: Int) {{\n        \
-                 check(count > 0)\n    }}\n}}\n"
-            ));
-            assert_eq!(texts(&mut index), ["Below", "Typed"], "after {typed:?}");
-            assert!(messages(&mut index).is_empty(), "after {typed:?}");
+            for body in [
+                format!(
+                    "class Steps {{\n    {typed}\n\n    @Step(\"Below\")\n    fun below(count: Int) {{\n        \
+                     check(count > 0)\n    }}\n}}\n"
+                ),
+                format!(
+                    "{typed}\n\n@Step(\"Below\")\nfun below(count: Int) {{\n    check(count > 0)\n}}\n"
+                ),
+            ] {
+                let (_root, mut index) = one(&body);
+                assert_eq!(texts(&mut index), ["Below", "Typed"], "in {body:?}");
+                assert!(messages(&mut index).is_empty(), "in {body:?}");
+            }
         }
     }
 }
