@@ -183,16 +183,27 @@ fn shows_the_editor_the_gauge_the_settings_name_when_it_cannot_run() {
 }
 
 #[test]
-fn exits_when_the_editor_leaves_before_it_asked_anything_and_gauge_cannot_run() {
+fn exits_without_starting_the_daemon_when_the_editor_leaves_before_it_asked_anything() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("manifest.json"), "{}").unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    echo_gauge(&dir.path().join("bin"));
     let done = Command::new(HELPER)
         .arg("lsp")
-        .current_dir(dir.path())
-        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&project)
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", dir.path().join("bin").display()),
+        )
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert!(!done.status.success());
     assert!(done.stdout.is_empty());
+    // Only the version was asked for.
+    assert_eq!(
+        fs::read_to_string(project.join("args")).unwrap().trim(),
+        "--version --machine-readable"
+    );
 }
