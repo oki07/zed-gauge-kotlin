@@ -10,8 +10,11 @@ helper, `gauge-kotlin-helper`: one daemon per Gauge project, in the
 project's folder, stopped together with the runner it started when Zed
 closes the project. If the daemon stops while the project is open, the
 helper starts it again with the files you have open, unsaved changes
-included, up to five times within a minute; after that it stays stopped
-until you run `editor: restart language server`.
+included. If the daemon it started again stops right away on those same
+files, as Gauge does on some half-typed text, the helper waits until you
+next edit, open, save or close a file and starts it then. Started again
+without any edit in between, five times within a minute, it stays
+stopped until you run `editor: restart language server`.
 
 ## Install
 
@@ -174,7 +177,17 @@ its output that is not the language server protocol, and the error it
 logged to Zed just before it exited: on an error it cannot go on from,
 Gauge logs "An error occurred. Refer lsp.log for more details." and the
 details are in `logs/lsp.log` in the project. A daemon that had started
-is then started again as above.
+is then started again as above. A report that reads as the last one is
+not shown again until Gauge has been running for ten seconds in between.
+
+When Gauge stops before it has started and prints nothing, as it does on
+a broken `env` file, Zed shows an error message such as:
+
+> Gauge stopped before it started: `gauge daemon --lsp` exited with code 1
+> in `/path/to/project`. Its log, `logs/lsp.log` in that folder, may say
+> why.
+
+After fixing the cause, quit and reopen Zed.
 
 ## Snippets
 

@@ -40,10 +40,25 @@ use crate::version;
 const DAEMON_EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// The daemon is started again at most this many times within
-/// [`RESTART_WINDOW`]: one that stops more often has something that makes
-/// it stop every time, and starting it again would only repeat that.
+/// [`RESTART_WINDOW`] on the helper's own account, with no document changed
+/// by the editor since the one before had them: one that stops more often
+/// has something that makes it stop every time, and starting it again would
+/// only repeat that. Starts that follow a change of the editor's are paced
+/// by the user and not counted.
 const RESTART_LIMIT: usize = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// A daemon started again that stops within this time after it started, on
+/// documents the editor has not changed since it was given them, stopped on
+/// them, as Gauge's parser does on some text: it is started again only when
+/// the editor changes a document. A daemon that answered initialize and ran
+/// this long has come back, and a report after it is shown even when it
+/// reads as the last one did.
+const SETTLED: Duration = Duration::from_secs(10);
+
+/// How often the editor's requests are answered while no daemon runs and
+/// the helper waits for a change of a document.
+const WAIT_POLL: Duration = Duration::from_millis(50);
 
 /// How long Gauge is given to tell its version before it is stopped and the
 /// daemon started without it. Gauge tells it at once.
@@ -71,6 +86,10 @@ struct Shared {
 struct State {
     session: Session,
     daemon: Daemon,
+    /// While no daemon runs until the editor changes a document: where the
+    /// change is told, with where to say that the daemon's input is held for
+    /// the next daemon.
+    waiting: Option<Sender<Sender<()>>>,
 }
 
 /// What the helper waits for while it starts, and then the editor's
@@ -142,6 +161,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         state: Mutex::new(State {
             session: Session::default(),
             daemon,
+            waiting: None,
         }),
     });
     for message in std::iter::once(&first).chain(&early) {
@@ -158,8 +178,17 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
     });
 
     let mut from_daemon = BufReader::new(from_daemon);
-    // When the daemon was started again, within the last RESTART_WINDOW.
+    // When the daemon was started again on the helper's own account, within
+    // the last RESTART_WINDOW.
     let mut restarts = VecDeque::new();
+    // The running daemon: whether it is the first, when it started, and how
+    // many document changes the editor had made when it was given the
+    // documents; `None` when it stopped before it was given them.
+    let mut first = true;
+    let mut started = Instant::now();
+    let mut given = Some(0);
+    // The last report shown, not shown again until a daemon has come back.
+    let mut last_report: Option<String> = None;
     loop {
         if let Err(error) = from_daemon_to_editor(&mut from_daemon, &mut to_editor, &shared, &log) {
             log.line(&format!(
@@ -171,16 +200,28 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         // wait for it.
         let mut to_daemon = lock(&shared.to_daemon);
         loop {
-            // Not when the editor is leaving, which stops the daemon.
-            let leaving = lock(&shared.state).session.closing;
-            if let Some(report) = daemon::exit_report(status, &printed, &versions)
-                && !leaving
+            let (leaving, ready) = {
+                let state = lock(&shared.state);
+                (state.session.closing, state.session.ready)
+            };
+            // Nothing is shown when the editor is leaving, which stops the
+            // daemon.
+            if leaving {
+                return exit_code(status);
+            }
+            if ready && started.elapsed() >= SETTLED {
+                last_report = None;
+            }
+            let report = daemon::exit_report(status, &printed, &versions);
+            if let Some(report) = &report
+                && last_report.as_ref() != Some(report)
             {
                 log.line(&format!(
                     "the daemon exited with an error; the editor is shown {}",
                     Value::String(report.clone())
                 ));
-                show(&mut to_editor, &report, &log);
+                show(&mut to_editor, report, &log);
+                last_report = Some(report.clone());
             }
             let mut state = lock(&shared.state);
             if state.session.closing {
@@ -188,25 +229,60 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             }
             // A first daemon that stops before it answered initialize cannot
             // start in this project. One started again that does so was
-            // stopped while it started, and is started again within the
-            // limit below.
-            if restarts.is_empty() && !state.session.ready {
+            // stopped while it started, and is started again below.
+            if first && !state.session.ready {
+                drop(state);
+                if report.is_none() {
+                    let told = daemon::stopped_before_it_started(gauge, status, &project);
+                    log.line(&told);
+                    show(&mut to_editor, &told, &log);
+                }
                 log.line(
                     "the daemon stopped before it answered initialize; it is not started again",
                 );
                 return ExitCode::FAILURE;
             }
-            restarts.retain(|at: &Instant| at.elapsed() < RESTART_WINDOW);
-            if restarts.len() >= RESTART_LIMIT {
-                log.line(&format!(
-                    "the daemon was started again {RESTART_LIMIT} times within {} s; \
-                     it is not started again",
-                    RESTART_WINDOW.as_secs()
-                ));
-                return ExitCode::FAILURE;
+            let changed = given.is_some_and(|given| state.session.document_changes != given);
+            if !first && given.is_some() && !changed && started.elapsed() < SETTLED {
+                log.line(
+                    "the daemon started again stopped on the documents it was given, which the \
+                     editor has not changed since; it is started again when the editor changes one",
+                );
+                let (waiting, changes) = mpsc::channel();
+                state.waiting = Some(waiting);
+                drop(state);
+                // The editor's messages are noted meanwhile, for the next
+                // daemon.
+                *to_daemon = None;
+                drop(to_daemon);
+                let Some(held) = wait_for_change(&shared, &changes, &mut to_editor, &log) else {
+                    return exit_code(status);
+                };
+                to_daemon = held;
+                state = lock(&shared.state);
+                if state.session.closing {
+                    return exit_code(status);
+                }
+                log.line("the editor changed a document; starting the daemon again");
+            } else if changed {
+                log.line(
+                    "the editor did not ask the daemon to stop, and changed a document since it \
+                     was given them; starting it again",
+                );
+            } else {
+                restarts.retain(|at: &Instant| at.elapsed() < RESTART_WINDOW);
+                if restarts.len() >= RESTART_LIMIT {
+                    log.line(&format!(
+                        "the daemon was started again {RESTART_LIMIT} times within {} s; \
+                         it is not started again",
+                        RESTART_WINDOW.as_secs()
+                    ));
+                    return ExitCode::FAILURE;
+                }
+                restarts.push_back(Instant::now());
+                log.line("the editor did not ask the daemon to stop; starting it again");
             }
-            restarts.push_back(Instant::now());
-            log.line("the editor did not ask the daemon to stop; starting it again");
+            first = false;
             let answers = state.session.daemon_stopped();
             let (daemon, mut input, output) = match start(gauge, &log) {
                 Ok(started) => started,
@@ -216,7 +292,9 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
                 }
             };
             state.daemon = daemon;
+            started = Instant::now();
             let replay = state.session.replay();
+            let changes = state.session.document_changes;
             drop(state);
             for answer in &answers {
                 if let Err(error) = send(&mut to_editor, answer, "helper -> zed", &log) {
@@ -240,11 +318,50 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
                 None => true,
             };
             if up {
+                given = Some(changes);
                 *to_daemon = Some(input);
                 break;
             }
+            given = None;
             drop(input);
             (status, printed) = stopped(&shared, &log);
+        }
+    }
+}
+
+/// Waits, with no daemon running, until the editor changes a document, as
+/// told on `changes`. Meanwhile its requests are answered as those a daemon
+/// left when it stopped. Gives the daemon's input, held, so that the
+/// editor's messages after the change wait for the next daemon; `None` when
+/// the editor left first.
+fn wait_for_change<'a>(
+    shared: &'a Shared,
+    changes: &Receiver<Sender<()>>,
+    to_editor: &mut impl Write,
+    log: &Log,
+) -> Option<MutexGuard<'a, Option<ChildStdin>>> {
+    loop {
+        match changes.recv_timeout(WAIT_POLL) {
+            Ok(held) => {
+                let to_daemon = lock(&shared.to_daemon);
+                let _ = held.send(());
+                return Some(to_daemon);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+        let (answers, closing) = {
+            let mut state = lock(&shared.state);
+            (state.session.daemon_stopped(), state.session.closing)
+        };
+        for answer in &answers {
+            if let Err(error) = send(to_editor, answer, "helper -> zed", log) {
+                log.line(&format!("writing to the editor failed: {error}"));
+            }
+        }
+        if closing {
+            lock(&shared.state).waiting = None;
+            return None;
         }
     }
 }
@@ -423,11 +540,30 @@ fn from_editor(shared: Arc<Shared>, events: Receiver<Event>, log: Log) {
 fn pass_to_daemon(shared: &Shared, message: &Message, log: &Log) {
     log.line(&format!("zed -> gauge {}", logged(&message.body)));
     let mut to_daemon = lock(&shared.to_daemon);
-    lock(&shared.state).session.note_from_editor(&message.body);
+    let held = {
+        let mut state = lock(&shared.state);
+        let changes = state.session.document_changes;
+        state.session.note_from_editor(&message.body);
+        if state.session.document_changes == changes {
+            None
+        } else {
+            // A change the helper waits for: the editor's next messages wait
+            // for the daemon it starts now, as during any start.
+            state.waiting.take().map(|waiting| {
+                let (held, holding) = mpsc::channel();
+                let _ = waiting.send(held);
+                holding
+            })
+        }
+    };
     if let Some(daemon) = to_daemon.as_mut() {
         // A daemon that has stopped takes nothing more; what this message
         // changed is replayed to the next one.
         let _ = write_message(daemon, &message.header, &message.body);
+    }
+    drop(to_daemon);
+    if let Some(holding) = held {
+        let _ = holding.recv();
     }
 }
 

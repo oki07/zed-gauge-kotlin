@@ -153,6 +153,32 @@ pub fn cannot_start(gauge: Option<&Path>, error: &io::Error) -> String {
     }
 }
 
+/// What the user is told when the first daemon stopped before it answered
+/// `initialize` and printed nothing that could be reported: Gauge, in
+/// `gauge daemon --lsp` mode, writes the errors it stops on to its log.
+pub fn stopped_before_it_started(
+    gauge: Option<&Path>,
+    status: ExitStatus,
+    folder: &Path,
+) -> String {
+    format!(
+        "Gauge stopped before it started: `{} daemon --lsp` {} in `{}`. Its log, \
+         `logs/lsp.log` in that folder, may say why.",
+        gauge.unwrap_or(Path::new("gauge")).display(),
+        exit_of(status),
+        folder.display()
+    )
+}
+
+/// How a process ended, as the user is told.
+fn exit_of(status: ExitStatus) -> String {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exited with code {code}"),
+        (None, Some(signal)) => format!("was stopped by signal {signal}"),
+        (None, None) => format!("exited: {status}"),
+    }
+}
+
 /// The editor and the Gauge a report names, as far as they are known.
 pub struct Versions {
     /// The editor's name and version, as it gave them in `initialize`.
@@ -169,11 +195,7 @@ pub fn exit_report(status: ExitStatus, printed: &str, versions: &Versions) -> Op
     if status.success() || printed.trim().is_empty() {
         return None;
     }
-    let exit = match (status.code(), status.signal()) {
-        (Some(code), _) => format!("exited with code {code}"),
-        (None, Some(signal)) => format!("was stopped by signal {signal}"),
-        (None, None) => format!("exited: {status}"),
-    };
+    let exit = exit_of(status);
     // A fence longer than any run of backticks in what is fenced.
     let longest = printed.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
@@ -292,6 +314,24 @@ mod tests {
                 env!("CARGO_PKG_VERSION")
             )),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn a_daemon_that_stopped_before_it_started_is_told_with_its_folder_and_log() {
+        assert_eq!(
+            stopped_before_it_started(
+                Some(Path::new("/usr/bin/true")),
+                exited(0),
+                Path::new("/work/project")
+            ),
+            "Gauge stopped before it started: `/usr/bin/true daemon --lsp` exited with code 0 \
+             in `/work/project`. Its log, `logs/lsp.log` in that folder, may say why."
+        );
+        assert!(
+            stopped_before_it_started(None, exited(1), Path::new("/p")).starts_with(
+                "Gauge stopped before it started: `gauge daemon --lsp` exited with code 1"
+            )
         );
     }
 

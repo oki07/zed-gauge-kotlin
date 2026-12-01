@@ -31,8 +31,10 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// its output and `says-on-stderr` on its standard error, and exits with the
 /// code in `exit-code`, else 1; with `fails-at-end`, it does the same at the
 /// end of its input. On test/fatal it logs an error to the editor and exits
-/// with 1, as Gauge does on an error it cannot go on from; on test/log-error
-/// it logs one and goes on.
+/// with 1, as Gauge does on an error it cannot go on from, and so it does on
+/// a document opened or changed with the text PANIC, as Gauge's parser does
+/// on some text; on test/log-error it logs one and goes on. With
+/// `stops-at-once-again`, every start after the first exits before reading.
 const FAKE_GAUGE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then
   if [ -e version-hangs ]; then
@@ -54,6 +56,7 @@ say() {
 }
 [ -e stops-at-once ] && { say; exit "$code"; }
 [ -e second-stops-at-once ] && [ "$n" -eq 2 ] && exit 1
+[ -e stops-at-once-again ] && [ "$n" -ge 2 ] && exit 1
 # Like Gauge's runner, it has none of the daemon's input and output.
 sleep 60 </dev/null >/dev/null 2>&1 &
 echo $! > "runner.$n"
@@ -76,7 +79,7 @@ while IFS= read -r line; do
         *'"method":"test/ping"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":\"pong from start $n\"}" ;;
         *'"method":"exit"'*) kill "$(cat "runner.$n")"; exit 0 ;;
         *'"method":"test/die"'*) say; exit "$code" ;;
-        *'"method":"test/fatal"'*)
+        *'"method":"textDocument/did'*PANIC*|*'"method":"test/fatal"'*)
           answer '{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":"An error occurred. Refer lsp.log for more details."}}'
           exit 1 ;;
         *'"method":"test/log-error"'*)
@@ -398,17 +401,20 @@ fn a_first_daemon_that_stops_before_it_answered_initialize_is_not_started_again(
 }
 
 #[test]
-fn a_daemon_that_keeps_stopping_is_given_up() {
+fn a_daemon_that_keeps_stopping_as_it_is_started_again_is_given_up() {
     let project = Project::new();
+    fs::write(project.path.join("stops-at-once-again"), "").unwrap();
     let mut editor = Editor::start(&project);
     editor.initialize();
-    for id in 1..=5 {
-        editor.send(json!({"jsonrpc": "2.0", "id": id, "method": "test/die"}));
-        assert_eq!(editor.answer(json!(id))["error"]["code"], json!(-32802));
-    }
-    editor.send(json!({"jsonrpc": "2.0", "id": 6, "method": "test/die"}));
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/die"}));
     assert!(!editor.exit_status(Duration::from_secs(10)).success());
+    // The first, and the five started again within the limit.
     assert_eq!(project.starts(), "6");
+    assert!(
+        project.log().contains("it is not started again"),
+        "{}",
+        project.log()
+    );
 }
 
 #[test]
@@ -568,9 +574,25 @@ fn an_old_gauge_whose_daemon_stops_at_once_is_shown_to_the_editor() {
     let messages: Vec<_> = editor.messages.iter().collect();
     assert_eq!(
         messages,
-        [json!({"jsonrpc": "2.0", "method": "window/showMessage",
-                "params": {"type": 1, "message": OLD_GAUGE_TEXT}})]
+        [
+            json!({"jsonrpc": "2.0", "method": "window/showMessage",
+                   "params": {"type": 1, "message": OLD_GAUGE_TEXT}}),
+            stopped_before_it_started(&project, 1),
+        ]
     );
+}
+
+/// What the helper shows when its first daemon, run as `gauge` on PATH,
+/// stopped with `code` before it answered initialize and printed nothing.
+fn stopped_before_it_started(project: &Project, code: i32) -> Value {
+    let folder = project.path.canonicalize().unwrap();
+    let text = format!(
+        "Gauge stopped before it started: `gauge daemon --lsp` exited with code {code} in `{}`. \
+         Its log, `logs/lsp.log` in that folder, may say why.",
+        folder.display()
+    );
+    json!({"jsonrpc": "2.0", "method": "window/showMessage",
+           "params": {"type": 1, "message": text}})
 }
 
 /// The report of a daemon that exited with `code` after printing `printed`,
@@ -639,17 +661,23 @@ fn text_printed_on_the_daemon_s_output_is_reported_too() {
 }
 
 #[test]
-fn a_first_daemon_that_exits_with_an_error_and_prints_nothing_is_not_reported() {
+fn a_first_daemon_that_exits_with_an_error_and_prints_nothing_is_told_to_have_stopped() {
     let project = Project::new();
-    assert_eq!(first_daemon_stops(&project), Vec::<Value>::new());
+    assert_eq!(
+        first_daemon_stops(&project),
+        [stopped_before_it_started(&project, 1)]
+    );
 }
 
 #[test]
-fn a_first_daemon_that_exits_without_an_error_is_not_reported() {
+fn a_first_daemon_that_exits_without_an_error_is_told_to_have_stopped() {
     let project = Project::new();
     fs::write(project.path.join("says-on-stderr"), "bye\n").unwrap();
     fs::write(project.path.join("exit-code"), "0").unwrap();
-    assert_eq!(first_daemon_stops(&project), Vec::<Value>::new());
+    assert_eq!(
+        first_daemon_stops(&project),
+        [stopped_before_it_started(&project, 0)]
+    );
 }
 
 #[test]
@@ -664,10 +692,114 @@ fn a_daemon_that_exits_with_an_error_while_in_use_is_reported_and_started_again(
     assert_eq!(shown, [&exit_report(1, "panic: lost")]);
     editor.send(json!({"jsonrpc": "2.0", "id": 2, "method": "test/ping"}));
     assert_eq!(editor.answer(json!(2))["result"], "pong from start 2");
-    // Each exit with an error is reported, up to the limit of starts.
-    editor.send(json!({"jsonrpc": "2.0", "id": 3, "method": "test/die"}));
-    let messages = until_answer(&editor, json!(3));
-    assert_eq!(messages.iter().filter(|m| is_shown(m)).count(), 1);
+}
+
+/// Waits until the helper's log says that it waits for a change of a
+/// document before it starts the daemon again.
+fn waits_for_a_change(project: &Project) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !project
+        .log()
+        .contains("it is started again when the editor changes one")
+    {
+        assert!(Instant::now() < deadline, "{}", project.log());
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn changed(version: u32, text: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": "file:///project/a.cpt", "version": version},
+        "contentChanges": [{"text": text}]}})
+}
+
+const LOGGED: &str = "An error occurred. Refer lsp.log for more details.";
+
+#[test]
+fn a_daemon_that_stops_again_on_the_same_documents_waits_for_a_change_and_is_reported_once() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.send(did_open("file:///project/a.cpt", 1, "# C"));
+    editor.send(changed(2, "# C\n* second < PANIC"));
+    waits_for_a_change(&project);
+    // The first daemon and the one started again at once, which stopped on
+    // the same text.
+    assert_eq!(project.starts(), "2");
+    // Meanwhile requests are answered, and no daemon is started.
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/ping"}));
+    let mut messages = until_answer(&editor, json!(1));
+    assert_eq!(messages.last().unwrap()["error"]["code"], json!(-32802));
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(project.starts(), "2");
+    // A change starts the daemon with it.
+    editor.send(changed(3, "# C\n* second <done>"));
+    editor.send(json!({"jsonrpc": "2.0", "id": 2, "method": "test/ping"}));
+    messages.extend(until_answer(&editor, json!(2)));
+    assert_eq!(messages.last().unwrap()["result"], "pong from start 3");
+    assert_eq!(
+        messages.iter().filter(|m| is_shown(m)).collect::<Vec<_>>(),
+        [&exit_report(1, LOGGED)]
+    );
+}
+
+#[test]
+fn typing_through_a_daemon_that_stops_on_the_text_brings_it_back_once_the_text_is_fixed() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.send(did_open("file:///project/a.cpt", 1, "# C"));
+    let mut text = "# C\n* second < PANIC".to_string();
+    for version in 2..14 {
+        text.push('x');
+        editor.send(changed(version, &text));
+        thread::sleep(Duration::from_millis(40));
+    }
+    editor.send(changed(14, "# C\n* second <x>"));
+    // More starts than the limit counts, none of them on the helper's own
+    // account alone.
+    thread::sleep(Duration::from_millis(500));
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/ping"}));
+    let messages = until_answer(&editor, json!(1));
+    let answer = &messages.last().unwrap()["result"];
+    assert_eq!(
+        answer,
+        &json!(format!("pong from start {}", project.starts()))
+    );
+    assert_eq!(
+        messages.iter().filter(|m| is_shown(m)).count(),
+        1,
+        "{messages:?}"
+    );
+    assert!(
+        !project.log().contains("it is not started again"),
+        "{}",
+        project.log()
+    );
+}
+
+#[test]
+fn a_daemon_that_ran_a_while_is_reported_again_when_it_stops_alike() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.send(did_open("file:///project/a.cpt", 1, "# C"));
+    editor.send(changed(2, "PANIC"));
+    waits_for_a_change(&project);
+    editor.send(changed(3, "fine"));
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/ping"}));
+    let mut messages = until_answer(&editor, json!(1));
+    assert_eq!(messages.last().unwrap()["result"], "pong from start 3");
+    // The daemon has come back.
+    thread::sleep(Duration::from_secs(10));
+    editor.send(changed(4, "PANIC again"));
+    editor.send(json!({"jsonrpc": "2.0", "id": 2, "method": "test/ping"}));
+    messages.extend(until_answer(&editor, json!(2)));
+    assert_eq!(
+        messages.iter().filter(|m| is_shown(m)).count(),
+        2,
+        "{messages:?}"
+    );
 }
 
 #[test]

@@ -31,6 +31,9 @@ pub struct Session {
     /// The error the running daemon logged to the editor, when that was the
     /// last message it sent: Gauge logs so the error it exits on.
     pub last_logged_error: Option<String>,
+    /// How many times the editor has opened, changed, saved or closed a
+    /// document.
+    pub document_changes: u64,
 }
 
 struct Document {
@@ -70,6 +73,15 @@ impl Session {
                     sent: Instant::now(),
                 },
             );
+        }
+        if matches!(
+            method,
+            "textDocument/didOpen"
+                | "textDocument/didChange"
+                | "textDocument/didSave"
+                | "textDocument/didClose"
+        ) {
+            self.document_changes += 1;
         }
         let params = &message["params"];
         let document = &params["textDocument"];
@@ -369,6 +381,28 @@ mod tests {
             send(&mut session, message);
             assert!(session.closing);
         }
+    }
+
+    #[test]
+    fn opening_changing_saving_and_closing_documents_are_counted() {
+        let mut session = Session::default();
+        initialized(&mut session);
+        assert_eq!(session.document_changes, 0);
+        opened(&mut session, "file:///p/a.spec", "# A");
+        for method in ["didChange", "didSave", "didClose"] {
+            send(
+                &mut session,
+                json!({"jsonrpc": "2.0", "method": format!("textDocument/{method}"),
+                       "params": {"textDocument": {"uri": "file:///p/a.spec", "version": 1},
+                                  "contentChanges": [{"text": "# B"}]}}),
+            );
+        }
+        send(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 5, "method": "textDocument/codeLens",
+                                  "params": {"textDocument": {"uri": "file:///p/a.spec"}}}),
+        );
+        assert_eq!(session.document_changes, 4);
     }
 
     #[test]

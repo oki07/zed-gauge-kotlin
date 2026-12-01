@@ -700,3 +700,26 @@ fn a_project_whose_daemon_exits_with_an_error_after_printing_a_line_is_shown_to_
     assert!(cancelled(&editor.answer(2)));
     assert!(editor.leave().success());
 }
+
+#[test]
+fn a_project_whose_daemon_stops_at_once_printing_nothing_is_shown_to_zed() {
+    let opened = Opened::new();
+    let project = opened.project("kotlin");
+    fs::write(project.join("stops-at-once"), "").unwrap();
+    let mut editor = Editor::start(&opened);
+    editor.initialize(&opened);
+    let spec = opened.uri("kotlin/specs/a.spec");
+    editor.open(&spec, "# A");
+    let shown = editor.wait_for(is_shown);
+    assert_eq!(shown["params"]["type"], 1);
+    let text = shown["params"]["message"].as_str().unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "Gauge stopped before it started: `gauge daemon --lsp` exited with code 1 in `{}`. \
+             Its log, `logs/lsp.log` in that folder, may say why.",
+            project.canonicalize().unwrap().display()
+        )
+    );
+    assert!(editor.leave().success());
+}
