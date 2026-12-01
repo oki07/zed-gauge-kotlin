@@ -2,8 +2,11 @@
 //! `gauge --version --machine-readable`, and whether this extension
 //! supports it.
 
+use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use serde_json::Value;
 
@@ -14,15 +17,53 @@ const OLDEST_SUPPORTED: Version = (0, 9, 0);
 /// Major, minor and patch.
 type Version = (u64, u64, u64);
 
-/// Asks `gauge`, as the editor's settings name it, else `gauge` on PATH, for
-/// its version. Gives the version as Gauge prints it, or why none was read.
-pub fn query(gauge: Option<&Path>) -> Result<String, String> {
-    let output = Command::new(gauge.unwrap_or(Path::new("gauge")))
-        .args(["--version", "--machine-readable"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|error| format!("it cannot be run: {error}"))?;
+/// `gauge --version --machine-readable` while it runs, in a process group
+/// of its own, so that it can be stopped with whatever it started.
+pub struct Query {
+    group: Option<libc::pid_t>,
+}
+
+impl Query {
+    /// Asks `gauge`, as the editor's settings name it, else `gauge` on
+    /// PATH, for its version, and gives `answer`, from another thread, the
+    /// version as Gauge prints it, or why none was read.
+    pub fn start(
+        gauge: Option<&Path>,
+        answer: impl FnOnce(Result<String, String>) + Send + 'static,
+    ) -> Query {
+        let spawned = Command::new(gauge.unwrap_or(Path::new("gauge")))
+            .args(["--version", "--machine-readable"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Ok(child) => {
+                let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+                thread::spawn(move || answer(read(child.wait_with_output())));
+                Query { group: Some(group) }
+            }
+            Err(error) => {
+                answer(Err(format!("it cannot be run: {error}")));
+                Query { group: None }
+            }
+        }
+    }
+
+    /// Stops it and whatever it started, if they still run.
+    pub fn stop(&self) {
+        if let Some(group) = self.group {
+            // SAFETY: kill(2) takes plain integers and touches no memory.
+            // It fails, harmlessly, when the group has no process left.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+    }
+}
+
+/// The version in what `gauge --version --machine-readable` printed.
+fn read(output: io::Result<Output>) -> Result<String, String> {
+    let output = output.map_err(|error| format!("it could not be read: {error}"))?;
     if !output.status.success() {
         return Err(format!("it exited with {}", output.status));
     }

@@ -2,7 +2,7 @@
 //! sends back whatever it receives.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -78,8 +78,9 @@ fn passes_messages_through_to_gauge_daemon_and_logs_them() {
 }
 
 /// Starts the helper in `project` with `args` after `lsp` and the given
-/// PATH, sends Zed's initialize, and gives what it wrote, its standard
-/// error and whether it succeeded, once it has exited.
+/// PATH, sends Zed's initialize, leaves once the helper has written its
+/// first message, and gives what it wrote, its standard error and whether
+/// it succeeded, once it has exited.
 fn initialize_and_wait(project: &Path, args: &[&str], path: &str) -> (Vec<String>, String, bool) {
     let mut helper = Command::new(HELPER)
         .arg("lsp")
@@ -97,13 +98,17 @@ fn initialize_and_wait(project: &Path, args: &[&str], path: &str) -> (Vec<String
             r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{}}}"#,
         ))
         .unwrap();
-    // Zed leaves after initialize, which ends a daemon that started.
+    input.flush().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut messages = vec![read_frame(&mut output)];
+    // Zed leaves, which ends a daemon that started.
     drop(input);
+    let mut rest = Vec::new();
+    output.read_to_end(&mut rest).unwrap();
     let done = helper.wait_with_output().unwrap();
-    let mut output = &done.stdout[..];
-    let mut messages = Vec::new();
-    while !output.is_empty() {
-        messages.push(read_frame(&mut output));
+    let mut rest = &rest[..];
+    while !rest.is_empty() {
+        messages.push(read_frame(&mut rest));
     }
     (
         messages,
@@ -201,9 +206,7 @@ fn exits_without_starting_the_daemon_when_the_editor_leaves_before_it_asked_anyt
         .unwrap();
     assert!(!done.status.success());
     assert!(done.stdout.is_empty());
-    // Only the version was asked for.
-    assert_eq!(
-        fs::read_to_string(project.join("args")).unwrap().trim(),
-        "--version --machine-readable"
-    );
+    // At most the version was asked for.
+    let args = fs::read_to_string(project.join("args")).unwrap_or_default();
+    assert!(!args.contains("daemon"), "{args}");
 }

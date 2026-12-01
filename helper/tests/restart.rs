@@ -24,7 +24,9 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// only; with `lingers`, it stays after its input ends; with `slow-restart`,
 /// a start after the first takes half a minute before it reads, as Gauge
 /// does while its runner starts. Asked for its version, it gives the one in
-/// a file `version`, else 1.6.38.
+/// a file `version`, else 1.6.38; with `version-hangs`, it first waits a
+/// minute for a child, writing its own pid to `version-pid` and the child's
+/// to `version-child`.
 /// When it stops at once or on test/die, it first prints the file `says` on
 /// its output and `says-on-stderr` on its standard error, and exits with the
 /// code in `exit-code`, else 1; with `fails-at-end`, it does the same at the
@@ -33,6 +35,12 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// it logs one and goes on.
 const FAKE_GAUGE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then
+  if [ -e version-hangs ]; then
+    echo $$ > version-pid
+    sleep 60 </dev/null >/dev/null 2>&1 &
+    echo $! > version-child
+    wait
+  fi
   printf '{"version":"%s","commitHash":"","plugins":[]}' "$(cat version 2>/dev/null || echo 1.6.38)"
   exit 0
 fi
@@ -704,4 +712,71 @@ fn a_daemon_that_exits_with_an_error_when_the_editor_left_is_not_reported() {
     let messages: Vec<_> = editor.messages.iter().collect();
     assert_eq!(messages.iter().filter(|m| is_shown(m)).count(), 0);
     assert_eq!(project.starts(), "1");
+}
+
+/// Waits until the stand-in, asked for its version, has started its child
+/// and written both pids.
+fn version_hangs(project: &Project) -> (String, String) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while project.file("version-child").trim().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "gauge was not asked for its version"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    (
+        project.file("version-pid").trim().to_string(),
+        project.file("version-child").trim().to_string(),
+    )
+}
+
+#[test]
+fn the_editor_leaving_while_gauge_does_not_tell_its_version_ends_the_helper_and_the_question() {
+    for asked in [false, true] {
+        let project = Project::new();
+        fs::write(project.path.join("version-hangs"), "").unwrap();
+        let mut editor = Editor::start(&project);
+        if asked {
+            editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
+        }
+        let (gauge, child) = version_hangs(&project);
+        editor.close();
+        let left = Instant::now();
+        assert!(!editor.exit_status(Duration::from_secs(5)).success());
+        assert!(
+            left.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            left.elapsed()
+        );
+        assert!(!running(&gauge));
+        assert!(!running(&child));
+        assert_eq!(project.starts(), "", "no daemon was started");
+    }
+}
+
+#[test]
+fn a_gauge_that_does_not_tell_its_version_in_time_is_stopped_and_the_daemon_started() {
+    let project = Project::new();
+    fs::write(project.path.join("version-hangs"), "").unwrap();
+    let mut editor = Editor::start(&project);
+    let asked = Instant::now();
+    editor.initialize();
+    assert!(
+        asked.elapsed() >= Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+    let (gauge, child) = version_hangs(&project);
+    assert!(!running(&gauge));
+    assert!(!running(&child));
+    assert_eq!(project.starts(), "1");
+    let log = project.log();
+    assert!(
+        log.contains(
+            "gauge --version --machine-readable gave no version: it did not answer within 5 s \
+             and was stopped"
+        ),
+        "{log}"
+    );
 }

@@ -23,6 +23,7 @@ use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, ExitCode, ExitStatus};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -43,6 +44,10 @@ const DAEMON_EXIT_GRACE: Duration = Duration::from_secs(1);
 /// it stop every time, and starting it again would only repeat that.
 const RESTART_LIMIT: usize = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// How long Gauge is given to tell its version before it is stopped and the
+/// daemon started without it. Gauge tells it at once.
+const VERSION_TIME_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long the rest of what a daemon printed is waited for after it exited.
 const PRINTED_GRACE: Duration = Duration::from_secs(1);
@@ -68,6 +73,15 @@ struct State {
     daemon: Daemon,
 }
 
+/// What the helper waits for while it starts, and then the editor's
+/// messages, which are read from the start, so that the helper sees the
+/// editor leave whatever it waits for.
+enum Event {
+    /// One of the editor's messages, or `None` when the editor left.
+    Editor(Option<Message>),
+    Version(Result<String, String>),
+}
+
 /// Runs the daemon with `gauge`, the executable the editor's settings name,
 /// or `gauge` on PATH when they name none.
 pub fn run(gauge: Option<PathBuf>) -> ExitCode {
@@ -86,21 +100,29 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         project.display()
     ));
 
-    let (version, unsupported) = check_version(gauge, &log);
-
+    let (events, from_editor_and_gauge) = mpsc::channel();
+    let asked = format!(
+        "{} --version --machine-readable",
+        gauge.unwrap_or(Path::new("gauge")).display()
+    );
+    let query = version::Query::start(gauge, {
+        let events = events.clone();
+        move |answer| {
+            let _ = events.send(Event::Version(answer));
+        }
+    });
+    thread::spawn({
+        let log = log.clone();
+        move || read_editor(&events, &log)
+    });
     // Nothing is sent to the editor before its first message, initialize:
     // an editor shows a server's messages only from then on.
-    let first = match read_message(&mut io::stdin().lock()) {
-        Ok(Some(message)) => message,
-        Ok(None) => {
-            log.line("the editor closed the connection before it asked anything");
-            return ExitCode::FAILURE;
-        }
-        Err(error) => {
-            log.line(&format!("reading from the editor stopped: {error}"));
-            return ExitCode::FAILURE;
-        }
+    let Some((first, early, version)) = first_and_version(&from_editor_and_gauge, &query) else {
+        query.stop();
+        log.line("the editor closed the connection before the daemon was started");
+        return ExitCode::FAILURE;
     };
+    let (version, unsupported) = check_version(&asked, version, &log);
     let versions = Versions {
         editor: editor_of(&first.body),
         gauge: version,
@@ -122,7 +144,9 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             daemon,
         }),
     });
-    pass_to_daemon(&shared, &first, &log);
+    for message in std::iter::once(&first).chain(&early) {
+        pass_to_daemon(&shared, message, &log);
+    }
     // Shown once: not again when the daemon is started again.
     if let Some(message) = unsupported {
         show(&mut to_editor, &message, &log);
@@ -130,7 +154,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
     thread::spawn({
         let shared = Arc::clone(&shared);
         let log = log.clone();
-        move || from_editor(shared, log)
+        move || from_editor(shared, from_editor_and_gauge, log)
     });
 
     let mut from_daemon = BufReader::new(from_daemon);
@@ -264,14 +288,78 @@ fn start(gauge: Option<&Path>, log: &Log) -> Result<(Daemon, ChildStdin, ChildSt
     }
 }
 
-/// Reads the version of Gauge, saying in the log what was read. Gives it,
-/// and when the extension does not support it, what the user is to be told.
-fn check_version(gauge: Option<&Path>, log: &Log) -> (Option<String>, Option<String>) {
-    let asked = format!(
-        "{} --version --machine-readable",
-        gauge.unwrap_or(Path::new("gauge")).display()
-    );
-    let version = match version::query(gauge) {
+/// Reads the editor's messages for as long as it sends them, then says that
+/// it left.
+fn read_editor(events: &Sender<Event>, log: &Log) {
+    let mut input = io::stdin().lock();
+    loop {
+        match read_message(&mut input) {
+            Ok(Some(message)) => {
+                if events.send(Event::Editor(Some(message))).is_err() {
+                    return;
+                }
+            }
+            Ok(None) => {
+                log.line("the editor closed the connection");
+                break;
+            }
+            Err(error) => {
+                log.line(&format!("reading from the editor stopped: {error}"));
+                break;
+            }
+        }
+    }
+    let _ = events.send(Event::Editor(None));
+}
+
+/// Waits for the editor's first message and Gauge's version, which is waited
+/// for only until [`VERSION_TIME_LIMIT`] has passed since the helper asked.
+/// Gives the first message, any the editor sent after it meanwhile, and the
+/// version or why there is none; `None` when the editor left first.
+fn first_and_version(
+    events: &Receiver<Event>,
+    query: &version::Query,
+) -> Option<(Message, Vec<Message>, Result<String, String>)> {
+    let deadline = Instant::now() + VERSION_TIME_LIMIT;
+    let mut first = None;
+    let mut early = Vec::new();
+    let mut version = None;
+    while first.is_none() || version.is_none() {
+        let event = if version.is_some() {
+            events.recv().ok()?
+        } else {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => {
+                    query.stop();
+                    version = Some(Err(format!(
+                        "it did not answer within {} s and was stopped",
+                        VERSION_TIME_LIMIT.as_secs()
+                    )));
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        };
+        match event {
+            Event::Editor(Some(message)) if first.is_none() => first = Some(message),
+            Event::Editor(Some(message)) => early.push(message),
+            Event::Editor(None) => return None,
+            Event::Version(answer) => version = Some(answer),
+        }
+    }
+    Some((first?, early, version?))
+}
+
+/// Says in the log what was read of Gauge's version, when `asked`. Gives
+/// it, and when the extension does not support it, what the user is to be
+/// told.
+fn check_version(
+    asked: &str,
+    version: Result<String, String>,
+    log: &Log,
+) -> (Option<String>, Option<String>) {
+    let version = match version {
         Ok(version) => version,
         Err(reason) => {
             log.line(&format!("{asked} gave no version: {reason}"));
@@ -309,19 +397,13 @@ fn show(to_editor: &mut impl Write, message: &str, log: &Log) {
 
 /// Passes the editor's messages to the daemon until the editor closes the
 /// connection, then lets the daemon go.
-fn from_editor(shared: Arc<Shared>, log: Log) {
-    let mut input = io::stdin().lock();
+fn from_editor(shared: Arc<Shared>, events: Receiver<Event>, log: Log) {
     loop {
-        match read_message(&mut input) {
-            Ok(Some(message)) => pass_to_daemon(&shared, &message, &log),
-            Ok(None) => {
-                log.line("the editor closed the connection");
-                break;
-            }
-            Err(error) => {
-                log.line(&format!("reading from the editor stopped: {error}"));
-                break;
-            }
+        match events.recv() {
+            Ok(Event::Editor(Some(message))) => pass_to_daemon(&shared, &message, &log),
+            Ok(Event::Editor(None)) | Err(_) => break,
+            // A version that came after its time limit.
+            Ok(Event::Version(_)) => {}
         }
     }
     lock(&shared.state).session.closing = true;
