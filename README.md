@@ -78,6 +78,31 @@ files until a new terminal finds it in the project directory (or, for
 Java, set `gauge_java_home`), then quit and reopen Zed: Zed reads the
 environment when it opens the project.
 
+## Snippets
+
+Type a prefix and accept it in the completion menu. The first placeholder
+is selected, so typing replaces it; Tab moves to the next one, and after
+the last one to the end of the snippet. To start a new specification or
+concept file, create an empty `.spec` or `.cpt` file (New File in the
+project panel) and type `specfile` or `cptfile`.
+
+In a specification:
+
+| Prefix | Inserts |
+| --- | --- |
+| `specfile` | a new specification: its heading, two lines on the format, a scenario heading and one step |
+| `spec` | a specification heading over a line of `=` |
+| `sce` | a scenario heading over a line of `-` |
+| `table:1` to `table:6` | an indented table of 1 to 6 columns: a header and two rows |
+
+In a concept file:
+
+| Prefix | Inserts |
+| --- | --- |
+| `cptfile` | a new concept file: a line on the format, a concept heading and two steps |
+| `spec` | a concept heading over a line of `=` |
+| `table:1` to `table:6` | an indented table of 1 to 6 columns: a header and two rows |
+
 ## The helper's log
 
 The helper writes `logs/gauge-kotlin-helper.log` in the project directory,

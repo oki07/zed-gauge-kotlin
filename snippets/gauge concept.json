@@ -60,7 +60,8 @@
       "This is a concept file with following syntax for each concept.",
       "# ${1:Concept Heading}",
       "* ${2:step1}",
-      "* ${3:step2}"
+      "* ${3:step2}",
+      "$0"
     ]
   }
 }
