@@ -84,7 +84,12 @@ The helper writes `logs/gauge-kotlin-helper.log` in the project directory,
 next to Gauge's own logs (Gauge's project template already keeps `logs/`
 out of git). Each line holds the time in UTC, the helper's process id, and
 an event or a message with its direction: `zed -> gauge` or
-`gauge -> zed`.
+`gauge -> zed`. A message longer than 500 bytes is cut there and ends
+with its full length, such as `... (1116 bytes)`.
+
+When the log reaches 10 MB, the helper renames it to
+`gauge-kotlin-helper.log.old`, replacing the one renamed before, and
+starts a new one, so the two never hold more than 20 MB.
 
 ## Development
 

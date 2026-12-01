@@ -1,7 +1,8 @@
 //! `lsp`: stands between Zed and `gauge daemon --lsp`.
 //!
 //! Every message is passed on unchanged, byte for byte, and written to the
-//! log with its direction.
+//! log with its direction: whole up to [`LOGGED_BYTES`], cut there when it
+//! is longer.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -14,6 +15,11 @@ use crate::log::Log;
 /// How long the daemon is given to exit by itself after the editor has
 /// closed the connection, before it is stopped.
 const DAEMON_EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// How much of a message the log keeps: its id, its method and the document
+/// it is about, but not the whole text of the document that Zed sends on
+/// every change.
+const LOGGED_BYTES: usize = 500;
 
 pub fn run() -> ExitCode {
     let project = match std::env::current_dir() {
@@ -127,15 +133,23 @@ pub fn forward(
     direction: &str,
 ) -> io::Result<()> {
     while let Some(message) = read_message(input)? {
-        log.line(&format!(
-            "{direction} {}",
-            String::from_utf8_lossy(&message.body)
-        ));
+        log.line(&format!("{direction} {}", logged(&message.body)));
         output.write_all(&message.header)?;
         output.write_all(&message.body)?;
         output.flush()?;
     }
     Ok(())
+}
+
+/// A message's content as the log shows it: whole up to [`LOGGED_BYTES`],
+/// else cut there, on a character boundary, and followed by its length.
+fn logged(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    if text.len() <= LOGGED_BYTES {
+        return text.into_owned();
+    }
+    let head = &text[..text.floor_char_boundary(LOGGED_BYTES)];
+    format!("{head} ... ({} bytes)", body.len())
 }
 
 /// One message of the base protocol: its header block as received, blank
@@ -278,9 +292,45 @@ mod tests {
     fn forward_passes_messages_through_unchanged() {
         let mut input = frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#);
         input.extend(b"Content-Length: 2\r\nContent-Type: x\r\n\r\n{}");
+        input.extend(frame(&format!(r#"{{"text":"{}"}}"#, "x".repeat(5000))));
         let mut output = Vec::new();
         let log = Log::open(tempfile::tempdir().unwrap().path());
         forward(&mut &input[..], &mut output, &log, "test").unwrap();
         assert_eq!(output, input);
+    }
+
+    #[test]
+    fn the_log_keeps_a_short_message_whole() {
+        let body = format!(r#"{{"id":1,"result":"{}"}}"#, "x".repeat(LOGGED_BYTES - 20));
+        assert_eq!(body.len(), LOGGED_BYTES);
+        assert_eq!(logged(body.as_bytes()), body);
+    }
+
+    #[test]
+    fn the_log_cuts_a_long_message_and_gives_its_length() {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didChange","params":{{"text":"{}"}}}}"#,
+            "x".repeat(2000)
+        );
+        let line = logged(body.as_bytes());
+        assert_eq!(
+            line,
+            format!("{} ... ({} bytes)", &body[..LOGGED_BYTES], body.len())
+        );
+    }
+
+    #[test]
+    fn the_log_cuts_a_message_between_characters() {
+        // "✓" takes three bytes, the second and third past the cut.
+        let body = format!("{}✓{}", "x".repeat(LOGGED_BYTES - 1), "y".repeat(10));
+        let line = logged(body.as_bytes());
+        assert_eq!(
+            line,
+            format!(
+                "{} ... ({} bytes)",
+                "x".repeat(LOGGED_BYTES - 1),
+                body.len()
+            )
+        );
     }
 }
