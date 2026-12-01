@@ -25,6 +25,12 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// a start after the first takes half a minute before it reads, as Gauge
 /// does while its runner starts. Asked for its version, it gives the one in
 /// a file `version`, else 1.6.38.
+/// When it stops at once or on test/die, it first prints the file `says` on
+/// its output and `says-on-stderr` on its standard error, and exits with the
+/// code in `exit-code`, else 1; with `fails-at-end`, it does the same at the
+/// end of its input. On test/fatal it logs an error to the editor and exits
+/// with 1, as Gauge does on an error it cannot go on from; on test/log-error
+/// it logs one and goes on.
 const FAKE_GAUGE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then
   printf '{"version":"%s","commitHash":"","plugins":[]}' "$(cat version 2>/dev/null || echo 1.6.38)"
@@ -32,7 +38,13 @@ if [ "$1" = --version ]; then
 fi
 n=$(( $(cat starts 2>/dev/null || echo 0) + 1 ))
 echo "$n" > starts
-[ -e stops-at-once ] && exit 1
+code=$(cat exit-code 2>/dev/null || echo 1)
+say() {
+  [ -e says ] && cat says
+  [ -e says-on-stderr ] && cat says-on-stderr >&2
+  return 0
+}
+[ -e stops-at-once ] && { say; exit "$code"; }
 [ -e second-stops-at-once ] && [ "$n" -eq 2 ] && exit 1
 # Like Gauge's runner, it has none of the daemon's input and output.
 sleep 60 </dev/null >/dev/null 2>&1 &
@@ -55,11 +67,17 @@ while IFS= read -r line; do
         *'"method":"shutdown"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}" ;;
         *'"method":"test/ping"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":\"pong from start $n\"}" ;;
         *'"method":"exit"'*) kill "$(cat "runner.$n")"; exit 0 ;;
-        *'"method":"test/die"'*) exit 1 ;;
+        *'"method":"test/die"'*) say; exit "$code" ;;
+        *'"method":"test/fatal"'*)
+          answer '{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":"An error occurred. Refer lsp.log for more details."}}'
+          exit 1 ;;
+        *'"method":"test/log-error"'*)
+          answer '{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":"Unable to publish diagnostics"}}' ;;
       esac ;;
   esac
 done
 [ -e lingers ] && sleep 60
+[ -e fails-at-end ] && { say; kill "$(cat "runner.$n")"; exit "$code"; }
 # As Gauge does when its input ends.
 kill "$(cat "runner.$n")"
 exit 0
@@ -545,4 +563,145 @@ fn an_old_gauge_whose_daemon_stops_at_once_is_shown_to_the_editor() {
         [json!({"jsonrpc": "2.0", "method": "window/showMessage",
                 "params": {"type": 1, "message": OLD_GAUGE_TEXT}})]
     );
+}
+
+/// The report of a daemon that exited with `code` after printing `printed`,
+/// as the helper shows it to an editor that gave no name.
+fn exit_report(code: i32, printed: &str) -> Value {
+    let text = format!(
+        "Exception occurred in Gauge executable. Please report an issue to \
+         https://github.com/getgauge/gauge/issues with following details:\n\
+         \n\
+         #### Gauge process exited with code {code}\n\
+         ```\n\
+         {printed}\n\
+         ```\n\
+         * Plugin version: Gauge for Kotlin {}\n\
+         * Gauge version: 1.6.38",
+        env!("CARGO_PKG_VERSION")
+    );
+    json!({"jsonrpc": "2.0", "method": "window/showMessage",
+           "params": {"type": 1, "message": text}})
+}
+
+/// Sends initialize to a helper whose first daemon stops at once, and gives
+/// every message the helper wrote before it exited, which it must.
+fn first_daemon_stops(project: &Project) -> Vec<Value> {
+    fs::write(project.path.join("stops-at-once"), "").unwrap();
+    let mut editor = Editor::start(project);
+    editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
+    assert!(!editor.exit_status(Duration::from_secs(5)).success());
+    editor.close();
+    editor.messages.iter().collect()
+}
+
+#[test]
+fn a_first_daemon_that_exits_with_an_error_after_printing_a_line_is_reported() {
+    let project = Project::new();
+    fs::write(project.path.join("says-on-stderr"), "boom: no runner\n").unwrap();
+    assert_eq!(
+        first_daemon_stops(&project),
+        [exit_report(1, "boom: no runner")]
+    );
+    assert_eq!(project.starts(), "1");
+    let log = project.log();
+    assert!(
+        log.contains(r#"the daemon exited with an error; the editor is shown "Exception occurred"#),
+        "{log}"
+    );
+}
+
+#[test]
+fn text_printed_on_the_daemon_s_output_is_reported_too() {
+    let project = Project::new();
+    fs::write(project.path.join("says"), "on the output\nand more\n").unwrap();
+    fs::write(project.path.join("says-on-stderr"), "on stderr\n").unwrap();
+    fs::write(project.path.join("exit-code"), "3").unwrap();
+    let shown = first_daemon_stops(&project);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let text = shown[0]["params"]["message"].as_str().unwrap();
+    for line in [
+        "on the output",
+        "and more",
+        "on stderr",
+        "exited with code 3",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+}
+
+#[test]
+fn a_first_daemon_that_exits_with_an_error_and_prints_nothing_is_not_reported() {
+    let project = Project::new();
+    assert_eq!(first_daemon_stops(&project), Vec::<Value>::new());
+}
+
+#[test]
+fn a_first_daemon_that_exits_without_an_error_is_not_reported() {
+    let project = Project::new();
+    fs::write(project.path.join("says-on-stderr"), "bye\n").unwrap();
+    fs::write(project.path.join("exit-code"), "0").unwrap();
+    assert_eq!(first_daemon_stops(&project), Vec::<Value>::new());
+}
+
+#[test]
+fn a_daemon_that_exits_with_an_error_while_in_use_is_reported_and_started_again() {
+    let project = Project::new();
+    fs::write(project.path.join("says-on-stderr"), "panic: lost\n").unwrap();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/die"}));
+    let messages = until_answer(&editor, json!(1));
+    let shown: Vec<_> = messages.iter().filter(|m| is_shown(m)).collect();
+    assert_eq!(shown, [&exit_report(1, "panic: lost")]);
+    editor.send(json!({"jsonrpc": "2.0", "id": 2, "method": "test/ping"}));
+    assert_eq!(editor.answer(json!(2))["result"], "pong from start 2");
+    // Each exit with an error is reported, up to the limit of starts.
+    editor.send(json!({"jsonrpc": "2.0", "id": 3, "method": "test/die"}));
+    let messages = until_answer(&editor, json!(3));
+    assert_eq!(messages.iter().filter(|m| is_shown(m)).count(), 1);
+}
+
+#[test]
+fn the_error_a_daemon_logged_last_before_it_exited_is_reported() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/fatal"}));
+    let messages = until_answer(&editor, json!(1));
+    let shown: Vec<_> = messages.iter().filter(|m| is_shown(m)).collect();
+    assert_eq!(
+        shown,
+        [&exit_report(
+            1,
+            "An error occurred. Refer lsp.log for more details."
+        )]
+    );
+}
+
+#[test]
+fn an_error_a_daemon_logged_before_other_messages_is_not_reported() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.send(json!({"jsonrpc": "2.0", "method": "test/log-error"}));
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/ping"}));
+    assert_eq!(editor.answer(json!(1))["result"], "pong from start 1");
+    editor.send(json!({"jsonrpc": "2.0", "id": 2, "method": "test/die"}));
+    let messages = until_answer(&editor, json!(2));
+    assert_eq!(messages.iter().filter(|m| is_shown(m)).count(), 0);
+}
+
+#[test]
+fn a_daemon_that_exits_with_an_error_when_the_editor_left_is_not_reported() {
+    let project = Project::new();
+    fs::write(project.path.join("fails-at-end"), "").unwrap();
+    fs::write(project.path.join("says-on-stderr"), "interrupted\n").unwrap();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.close();
+    assert!(!editor.exit_status(Duration::from_secs(3)).success());
+    let messages: Vec<_> = editor.messages.iter().collect();
+    assert_eq!(messages.iter().filter(|m| is_shown(m)).count(), 0);
+    assert_eq!(project.starts(), "1");
 }

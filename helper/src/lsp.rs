@@ -13,9 +13,13 @@
 //! When the daemon cannot be started, the helper shows the editor why, as
 //! an error message, and exits. When Gauge is older than the oldest this
 //! extension supports, it shows the editor that too, and runs it all the
-//! same.
+//! same. When the daemon exits with an error, unasked, after it printed
+//! something, the helper shows the editor what it printed, and where to
+//! report it, before it starts it again.
 
 use std::collections::VecDeque;
+use std::error::Error;
+use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, ExitCode, ExitStatus};
@@ -25,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::daemon::{self, Daemon};
+use crate::daemon::{self, Daemon, Versions};
 use crate::log::Log;
 use crate::session::{REPLAY_INITIALIZE_ID, Session};
 use crate::version;
@@ -39,6 +43,9 @@ const DAEMON_EXIT_GRACE: Duration = Duration::from_secs(1);
 /// it stop every time, and starting it again would only repeat that.
 const RESTART_LIMIT: usize = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// How long the rest of what a daemon printed is waited for after it exited.
+const PRINTED_GRACE: Duration = Duration::from_secs(1);
 
 /// How much of a message the log keeps: its id, its method and the document
 /// it is about, but not the whole text of the document that Zed sends on
@@ -79,7 +86,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
         project.display()
     ));
 
-    let unsupported = check_version(gauge, &log);
+    let (version, unsupported) = check_version(gauge, &log);
 
     // Nothing is sent to the editor before its first message, initialize:
     // an editor shows a server's messages only from then on.
@@ -93,6 +100,10 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             log.line(&format!("reading from the editor stopped: {error}"));
             return ExitCode::FAILURE;
         }
+    };
+    let versions = Versions {
+        editor: editor_of(&first.body),
+        gauge: version,
     };
     // Only this thread writes to the editor.
     let mut to_editor = io::stdout().lock();
@@ -131,11 +142,22 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
                 "passing on the daemon's messages stopped: {error}"
             ));
         }
-        let mut status = stopped(&shared, &log);
+        let (mut status, mut printed) = stopped(&shared, &log);
         // Held until a daemon started again is up: the editor's messages
         // wait for it.
         let mut to_daemon = lock(&shared.to_daemon);
         loop {
+            // Not when the editor is leaving, which stops the daemon.
+            let leaving = lock(&shared.state).session.closing;
+            if let Some(report) = daemon::exit_report(status, &printed, &versions)
+                && !leaving
+            {
+                log.line(&format!(
+                    "the daemon exited with an error; the editor is shown {}",
+                    Value::String(report.clone())
+                ));
+                show(&mut to_editor, &report, &log);
+            }
             let mut state = lock(&shared.state);
             if state.session.closing {
                 return exit_code(status);
@@ -198,18 +220,31 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
                 break;
             }
             drop(input);
-            status = stopped(&shared, &log);
+            (status, printed) = stopped(&shared, &log);
         }
     }
 }
 
 /// Waits for the daemon to exit, logs how it did, and stops its runner if
-/// that outlived it.
-fn stopped(shared: &Shared, log: &Log) -> ExitStatus {
+/// that outlived it. Gives how it exited and what it printed besides the
+/// protocol, with the error it logged last if that was the last thing it
+/// sent.
+fn stopped(shared: &Shared, log: &Log) -> (ExitStatus, String) {
     let status = wait(shared);
     log.line(&format!("the daemon exited: {status}"));
-    lock(&shared.state).daemon.kill_group();
-    status
+    let (printed, last_logged_error) = {
+        let mut state = lock(&shared.state);
+        state.daemon.kill_group();
+        (
+            state.daemon.printed(),
+            state.session.last_logged_error.take(),
+        )
+    };
+    let mut printed = printed.text(PRINTED_GRACE);
+    if let Some(error) = last_logged_error {
+        printed = format!("{printed}\n{error}");
+    }
+    (status, printed)
 }
 
 /// Starts the daemon, saying in the log what happened. When it cannot be
@@ -229,9 +264,9 @@ fn start(gauge: Option<&Path>, log: &Log) -> Result<(Daemon, ChildStdin, ChildSt
     }
 }
 
-/// Reads the version of Gauge, saying in the log what was read. When the
-/// extension does not support it, gives what the user is to be told.
-fn check_version(gauge: Option<&Path>, log: &Log) -> Option<String> {
+/// Reads the version of Gauge, saying in the log what was read. Gives it,
+/// and when the extension does not support it, what the user is to be told.
+fn check_version(gauge: Option<&Path>, log: &Log) -> (Option<String>, Option<String>) {
     let asked = format!(
         "{} --version --machine-readable",
         gauge.unwrap_or(Path::new("gauge")).display()
@@ -240,14 +275,27 @@ fn check_version(gauge: Option<&Path>, log: &Log) -> Option<String> {
         Ok(version) => version,
         Err(reason) => {
             log.line(&format!("{asked} gave no version: {reason}"));
-            return None;
+            return (None, None);
         }
     };
     log.line(&format!("{asked}: Gauge {version}"));
-    let message = version::unsupported(&version)?;
-    log.line(&message);
-    eprintln!("gauge-kotlin-helper: {message}");
-    Some(message)
+    let message = version::unsupported(&version);
+    if let Some(message) = &message {
+        log.line(message);
+        eprintln!("gauge-kotlin-helper: {message}");
+    }
+    (Some(version), message)
+}
+
+/// The editor's name and version, from its `initialize`.
+fn editor_of(initialize: &[u8]) -> Option<String> {
+    let initialize = serde_json::from_slice::<Value>(initialize).ok()?;
+    let client = &initialize["params"]["clientInfo"];
+    let name = client["name"].as_str()?;
+    Some(match client["version"].as_str() {
+        Some(version) => format!("{name} {version}"),
+        None => name.to_string(),
+    })
 }
 
 /// Shows the editor `message` as an error.
@@ -346,10 +394,27 @@ fn from_daemon_to_editor(
     shared: &Shared,
     log: &Log,
 ) -> io::Result<()> {
-    while let Some(message) = read_message(input)? {
+    while let Some(message) = read_from_daemon(input, shared)? {
         pass_on(&message, output, shared, log)?;
     }
     Ok(())
+}
+
+/// Reads one of the daemon's messages. Text that is not a message ends
+/// them: a program that fails before it speaks the protocol prints such text
+/// and exits. It is kept as printed, with the rest of the daemon's output.
+fn read_from_daemon(input: &mut impl BufRead, shared: &Shared) -> io::Result<Option<Message>> {
+    let error = match read_message(input) {
+        Err(error) => error,
+        read => return read,
+    };
+    if let Some(text) = not_a_message(&error) {
+        let mut text = text.to_vec();
+        let _ = input.read_to_end(&mut text);
+        let printed = lock(&shared.state).daemon.printed();
+        printed.add(&String::from_utf8_lossy(&text));
+    }
+    Err(error)
 }
 
 /// Passes one message of the daemon's to the editor.
@@ -385,7 +450,7 @@ fn bring_up(
 ) -> io::Result<bool> {
     send(to_daemon, &initialize, "helper -> gauge", log)?;
     loop {
-        let Some(message) = read_message(from_daemon)? else {
+        let Some(message) = read_from_daemon(from_daemon, shared)? else {
             return Ok(false);
         };
         let answer = serde_json::from_slice::<Value>(&message.body).ok();
@@ -437,7 +502,9 @@ pub struct Message {
     pub body: Vec<u8>,
 }
 
-/// Reads one message. `None` when the input ends between messages.
+/// Reads one message. `None` when the input ends between messages. Text
+/// that cannot begin a message is an error that holds it (see
+/// [`not_a_message`]).
 pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Message>> {
     let mut header = Vec::new();
     let mut length = None;
@@ -447,9 +514,11 @@ pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Message>> {
             if header.is_empty() {
                 return Ok(None);
             }
-            return Err(io::Error::new(
+            let reason = "the input ended inside a message header";
+            return Err(NotAMessage::error(
                 io::ErrorKind::UnexpectedEof,
-                "the input ended inside a message header",
+                reason,
+                header,
             ));
         }
         let line = &header[start..];
@@ -459,23 +528,55 @@ pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Message>> {
             break;
         }
         if let Some(value) = header_value(line, "content-length") {
-            length = Some(value.trim().parse::<usize>().map_err(|_| {
-                io::Error::new(
+            let Ok(value) = value.trim().parse::<usize>() else {
+                let reason = "a bad Content-Length";
+                return Err(NotAMessage::error(
                     io::ErrorKind::InvalidData,
-                    format!("bad Content-Length: {value}"),
-                )
-            })?);
+                    reason,
+                    header,
+                ));
+            };
+            length = Some(value);
         }
     }
-    let length = length.ok_or_else(|| {
-        io::Error::new(
+    let Some(length) = length else {
+        let reason = "a message header without Content-Length";
+        return Err(NotAMessage::error(
             io::ErrorKind::InvalidData,
-            "a message header without Content-Length",
-        )
-    })?;
+            reason,
+            header,
+        ));
+    };
     let mut body = vec![0; length];
     input.read_exact(&mut body)?;
     Ok(Some(Message { header, body }))
+}
+
+/// Text read where a message was to begin, which cannot begin one.
+#[derive(Debug)]
+struct NotAMessage {
+    reason: &'static str,
+    text: Vec<u8>,
+}
+
+impl NotAMessage {
+    fn error(kind: io::ErrorKind, reason: &'static str, text: Vec<u8>) -> io::Error {
+        io::Error::new(kind, NotAMessage { reason, text })
+    }
+}
+
+impl fmt::Display for NotAMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.reason)
+    }
+}
+
+impl Error for NotAMessage {}
+
+/// The text that `error`, from [`read_message`], found in place of a message.
+pub fn not_a_message(error: &io::Error) -> Option<&[u8]> {
+    let text = &error.get_ref()?.downcast_ref::<NotAMessage>()?.text;
+    Some(text)
 }
 
 fn header_value<'a>(line: &'a [u8], name: &str) -> Option<&'a str> {
@@ -557,6 +658,29 @@ mod tests {
     fn an_input_that_ends_inside_a_message_is_an_error() {
         assert!(read_message(&mut &b"Content-Length: 10\r\n"[..]).is_err());
         assert!(read_message(&mut &b"Content-Length: 10\r\n\r\n{}"[..]).is_err());
+    }
+
+    #[test]
+    fn text_that_is_not_a_message_is_kept_in_the_error() {
+        let error = read_message(&mut &b"boom\nError: no manifest"[..]).unwrap_err();
+        assert_eq!(
+            not_a_message(&error),
+            Some(&b"boom\nError: no manifest"[..])
+        );
+        let error = read_message(&mut &b"Error: x\n\nmore"[..]).unwrap_err();
+        assert_eq!(not_a_message(&error), Some(&b"Error: x\n\n"[..]));
+        let error = read_message(&mut &b"Content-Length: 10\r\n\r\n{}"[..]).unwrap_err();
+        assert_eq!(not_a_message(&error), None);
+    }
+
+    #[test]
+    fn the_editor_is_named_with_its_version_as_it_gives_them() {
+        let initialize = br#"{"id":0,"method":"initialize","params":{"clientInfo":{"name":"Zed","version":"1.30.2+stable"}}}"#;
+        assert_eq!(editor_of(initialize).as_deref(), Some("Zed 1.30.2+stable"));
+        assert_eq!(
+            editor_of(br#"{"id":0,"method":"initialize","params":{}}"#),
+            None
+        );
     }
 
     #[test]

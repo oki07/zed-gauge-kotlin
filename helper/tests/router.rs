@@ -22,7 +22,8 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// register a file watcher, and answers definition and workspace/symbol
 /// requests with the name of its folder. It stops its runner and exits on
 /// exit or at the end of its input. With a file `stops-at-once` in its
-/// folder it exits before reading anything. Asked for its version, it gives
+/// folder it exits with 1 before reading anything, after printing the file
+/// `says-on-stderr` on its standard error. Asked for its version, it gives
 /// the one in a file `version` in its folder, else 1.6.38.
 const FAKE_GAUGE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then
@@ -30,7 +31,7 @@ if [ "$1" = --version ]; then
   exit 0
 fi
 echo started >> starts
-[ -e stops-at-once ] && exit 1
+[ -e stops-at-once ] && { cat says-on-stderr >&2 2>/dev/null; exit 1; }
 sleep 60 </dev/null >/dev/null 2>&1 &
 echo $! > runner
 answer() {
@@ -673,6 +674,28 @@ fn an_old_gauge_of_a_project_whose_daemon_stops_at_once_is_shown_to_zed() {
     editor.open(&spec, "# A");
     let shown = editor.wait_for(is_shown);
     assert_eq!(shown["params"]["message"], OLD_GAUGE_TEXT);
+    editor.definition(2, &spec);
+    assert!(cancelled(&editor.answer(2)));
+    assert!(editor.leave().success());
+}
+
+#[test]
+fn a_project_whose_daemon_exits_with_an_error_after_printing_a_line_is_shown_to_zed() {
+    let opened = Opened::new();
+    let project = opened.project("kotlin");
+    fs::write(project.join("stops-at-once"), "").unwrap();
+    fs::write(project.join("says-on-stderr"), "boom in kotlin\n").unwrap();
+    let mut editor = Editor::start(&opened);
+    editor.initialize(&opened);
+    let spec = opened.uri("kotlin/specs/a.spec");
+    editor.open(&spec, "# A");
+    let shown = editor.wait_for(is_shown);
+    assert_eq!(shown["params"]["type"], 1);
+    let text = shown["params"]["message"].as_str().unwrap();
+    assert!(
+        text.contains("\n#### Gauge process exited with code 1\n```\nboom in kotlin\n```\n"),
+        "{text}"
+    );
     editor.definition(2, &spec);
     assert!(cancelled(&editor.answer(2)));
     assert!(editor.leave().success());

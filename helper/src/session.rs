@@ -28,6 +28,9 @@ pub struct Session {
     pub closing: bool,
     /// The running daemon has answered `initialize`.
     pub ready: bool,
+    /// The error the running daemon logged to the editor, when that was the
+    /// last message it sent: Gauge logs so the error it exits on.
+    pub last_logged_error: Option<String>,
 }
 
 struct Document {
@@ -113,8 +116,12 @@ impl Session {
     /// Takes note of a message from the daemon on its way to the editor, and
     /// gives the editor's request it answers, if it answers one.
     pub fn note_from_daemon(&mut self, body: &[u8]) -> Option<Request> {
+        self.last_logged_error = None;
         let message = serde_json::from_slice::<Value>(body).ok()?;
-        if message.get("method").is_some() {
+        if let Some(method) = message.get("method") {
+            if method == "window/logMessage" && message["params"]["type"] == 1 {
+                self.last_logged_error = message["params"]["message"].as_str().map(str::to_string);
+            }
             return None;
         }
         let request = self.pending.remove(&message.get("id")?.to_string())?;
@@ -370,5 +377,28 @@ mod tests {
         session.note_from_editor(b"{not json");
         assert!(session.note_from_daemon(b"{not json").is_none());
         assert!(session.replay().is_none());
+    }
+
+    #[test]
+    fn an_error_the_daemon_logged_is_kept_while_it_is_the_last_thing_it_sent() {
+        let mut session = Session::default();
+        let logged = |kind: i64, text: &str| {
+            json!({"jsonrpc": "2.0", "method": "window/logMessage",
+                   "params": {"type": kind, "message": text}})
+        };
+        answer(&mut session, logged(1, "An error occurred."));
+        assert_eq!(
+            session.last_logged_error.as_deref(),
+            Some("An error occurred.")
+        );
+        answer(
+            &mut session,
+            json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                                    "params": {"uri": "file:///p/a.spec", "diagnostics": []}}),
+        );
+        assert_eq!(session.last_logged_error, None);
+        answer(&mut session, logged(1, "An error occurred."));
+        answer(&mut session, logged(3, "Connection closed"));
+        assert_eq!(session.last_logged_error, None);
     }
 }

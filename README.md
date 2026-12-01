@@ -162,6 +162,20 @@ the same place, and the log keeps it too:
 The helper starts Gauge's daemon all the same. After updating Gauge, quit
 and reopen Zed.
 
+When the daemon exits with an error while the project is open, after
+printing something, Zed shows an error message in the same place with what
+it printed, ready to be reported to
+[Gauge's issues](https://github.com/getgauge/gauge/issues): the exit code,
+the printed lines (the last hundred; lines starting with `[DEPRECATED]` are
+left out) and the versions of Zed, this extension and Gauge. The copy
+button at the top right of the message copies it as Markdown, to paste
+into an issue. What the daemon prints is its standard error, any text on
+its output that is not the language server protocol, and the error it
+logged to Zed just before it exited: on an error it cannot go on from,
+Gauge logs "An error occurred. Refer lsp.log for more details." and the
+details are in `logs/lsp.log` in the project. A daemon that had started
+is then started again as above.
+
 ## Snippets
 
 Type a colon and a snippet's name, such as `:table:3`, and accept it in
