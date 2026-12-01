@@ -132,9 +132,8 @@ To use a `gauge` that is not on the `PATH`, give its full path in Zed's
 
 The path is used as it is, with no `~` expanded; an empty one counts as
 none. Do not use `lsp.gauge.binary.path` for this: that one replaces
-`gauge-kotlin-helper` itself. Zed reads the setting when it starts the
-language server, so after changing it run `editor: restart language
-server`, with a specification open.
+`gauge-kotlin-helper` itself. The setting is read when Zed starts the
+language server, so after changing it quit and reopen Zed.
 
 When `gauge` cannot be started, Zed shows the reason as an error message
 from Gauge, at the bottom right, when the first specification or concept
