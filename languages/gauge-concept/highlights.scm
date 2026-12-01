@@ -12,13 +12,15 @@
 ; first step of the concept above it.
 (ignored_heading) @title
 
-(comment) @comment
+; A comment is named after Gauge rather than the token: a theme override
+; for `comment` would recolour the comments of every language.
+(comment) @comment.gauge
 
 ; A table that belongs to no step, which Gauge drops.
 [
   (ignored_table_header)
   (ignored_table_row)
-] @comment
+] @comment.gauge
 
 (step_marker) @punctuation.list_marker.step
 

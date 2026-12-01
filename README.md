@@ -91,6 +91,54 @@ When the log reaches 10 MB, the helper renames it to
 `gauge-kotlin-helper.log.old`, replacing the one renamed before, and
 starts a new one, so the two never hold more than 20 MB.
 
+## Colours
+
+Zed colours a token by the name its language gives it, and the theme
+decides the colour of each name. Every kind of token in a specification
+or a concept has a name of its own, so you can colour one kind without
+touching the others or other languages. Until you do, a name takes the
+theme's colour for its longest leading part that the theme knows: a
+`title.scenario` is coloured as a `title`, and `text.step`, which no
+built-in theme knows, is in the editor's text colour.
+
+| Name | What it colours |
+| --- | --- |
+| `title.specification` | the specification heading |
+| `title.scenario` | a scenario heading |
+| `title.concept` | a concept heading |
+| `title` | a heading Gauge ignores: a second specification heading, or a scenario heading before the specification heading; in a concept file, a scenario heading, or a concept heading before the first step of the concept above it. Other languages' headings share this name |
+| `title.teardown` | the `___` line before the teardown steps |
+| `comment.gauge` | a comment line, and a table Gauge reads as comments or drops |
+| `punctuation.list_marker.step` | the `*` of a step |
+| `text.step` | the text of a step |
+| `string.parameter` | a `"static"` parameter, and a `"""` parameter |
+| `constant.parameter` | a `<dynamic>` parameter, also in a table cell or a concept heading |
+| `attribute.tags` | a tags line |
+| `attribute.external_table` | a `table:` line |
+| `constant.table_header` | a cell of a table's header |
+| `string.table_cell` | a cell of a table row |
+| `punctuation.table_border` | a table's `\|` and its `---` row |
+
+To colour one, add it to the `theme_overrides` setting in Zed's
+`settings.json`, under the name of the theme you use as the theme selector
+shows it. This makes step text purple in One Dark:
+
+```json
+{
+  "theme_overrides": {
+    "One Dark": {
+      "syntax": {
+        "text.step": { "color": "#c678dd" }
+      }
+    }
+  }
+}
+```
+
+A name takes `color`, `background_color`, `font_style` (`"italic"`) and
+`font_weight` (such as `700`). Give each theme you switch between, a light
+and a dark one for example, an entry of its own.
+
 ## Development
 
 - `extension.toml`, `languages/` and `src/` are the extension, compiled by

@@ -13,9 +13,11 @@
 
 (teardown_marker) @title.teardown
 
-(comment) @comment
+; A comment is named after Gauge rather than the token: a theme override
+; for `comment` would recolour the comments of every language.
+(comment) @comment.gauge
 
-(ignored_table_header) @comment
+(ignored_table_header) @comment.gauge
 
 (step_marker) @punctuation.list_marker.step
 
