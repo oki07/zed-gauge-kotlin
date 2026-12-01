@@ -82,7 +82,7 @@ pub fn run() -> ExitCode {
     thread::spawn({
         let shared = Arc::clone(&shared);
         let log = log.clone();
-        move || from_editor(&shared, &log)
+        move || from_editor(shared, log)
     });
 
     // Only this thread writes to the editor.
@@ -171,7 +171,7 @@ fn start(log: &Log) -> Option<(Daemon, ChildStdin, std::process::ChildStdout)> {
 
 /// Passes the editor's messages to the daemon until the editor closes the
 /// connection, then lets the daemon go.
-fn from_editor(shared: &Shared, log: &Log) {
+fn from_editor(shared: Arc<Shared>, log: Log) {
     let mut input = io::stdin().lock();
     loop {
         match read_message(&mut input) {
@@ -195,13 +195,16 @@ fn from_editor(shared: &Shared, log: &Log) {
             }
         }
     }
-    {
-        let mut to_daemon = lock(&shared.to_daemon);
-        lock(&shared.state).session.closing = true;
-        // Closing the daemon's input asks it to exit.
-        *to_daemon = None;
-    }
-    stop_after_grace(shared, log);
+    lock(&shared.state).session.closing = true;
+    // The grace starts now, also when a restart is under way and holds the
+    // daemon's input until the new daemon is up.
+    let grace = thread::spawn({
+        let shared = Arc::clone(&shared);
+        move || stop_after_grace(&shared, &log)
+    });
+    // Closing the daemon's input asks it to exit.
+    *lock(&shared.to_daemon) = None;
+    let _ = grace.join();
 }
 
 /// Gives the daemon a moment to exit after its input was closed, then stops

@@ -20,7 +20,9 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// to `received.<n>`. It answers initialize, shutdown and test/ping, stops
 /// its runner and exits on exit, and exits on test/die without answering,
 /// leaving its runner. With a file `stops-at-once` it exits before reading
-/// anything; with `lingers`, it stays after its input ends.
+/// anything; with `lingers`, it stays after its input ends; with
+/// `slow-restart`, a start after the first takes half a minute before it
+/// reads, as Gauge does while its runner starts.
 const FAKE_GAUGE: &str = r#"#!/bin/sh
 n=$(( $(cat starts 2>/dev/null || echo 0) + 1 ))
 echo "$n" > starts
@@ -28,6 +30,7 @@ echo "$n" > starts
 # Like Gauge's runner, it has neither the daemon's input nor its output.
 sleep 60 </dev/null >/dev/null &
 echo $! > "runner.$n"
+[ -e slow-restart ] && [ "$n" -ge 2 ] && sleep 30
 answer() {
   printf 'Content-Length: %s\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"
 }
@@ -369,4 +372,27 @@ fn a_daemon_that_exits_when_the_editor_left_is_not_started_again() {
     assert!(editor.exit_status(Duration::from_secs(3)).success());
     assert!(!running(&project.runner(1)));
     assert_eq!(project.starts(), "1");
+}
+
+#[test]
+fn the_editor_leaving_while_the_daemon_is_started_again_stops_it_within_the_grace() {
+    let project = Project::new();
+    fs::write(project.path.join("slow-restart"), "").unwrap();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/die"}));
+    assert_eq!(editor.answer(json!(1))["error"]["code"], json!(-32802));
+    while project.runner(2).is_empty() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    editor.close();
+    let started = Instant::now();
+    editor.exit_status(Duration::from_secs(5));
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(!running(&project.runner(2)));
+    assert_eq!(project.starts(), "2");
 }
