@@ -342,7 +342,7 @@ fn send(output: &mut impl Write, message: &Value, direction: &str, log: &Log) ->
     write_message(output, &header, &body)
 }
 
-fn write_message(output: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {
+pub fn write_message(output: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {
     output.write_all(header)?;
     output.write_all(body)?;
     output.flush()
@@ -350,7 +350,7 @@ fn write_message(output: &mut impl Write, header: &[u8], body: &[u8]) -> io::Res
 
 /// A message's content as the log shows it: whole up to [`LOGGED_BYTES`],
 /// else cut there, on a character boundary, and followed by its length.
-fn logged(body: &[u8]) -> String {
+pub fn logged(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     if text.len() <= LOGGED_BYTES {
         return text.into_owned();

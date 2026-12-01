@@ -6,12 +6,12 @@ projects whose steps are written in Kotlin.
 It gives specification (`.spec`) and concept (`.cpt`) files their own
 languages, "Gauge Specification" and "Gauge Concept", and starts Gauge's
 language server (`gauge daemon --lsp`) for them through a small native
-helper, `gauge-kotlin-helper`: one daemon per project, stopped together
-with the runner it started when Zed closes the project. If the daemon
-stops while the project is open, the helper starts it again with the
-files you have open, unsaved changes included, up to five times within a
-minute; after that it stays stopped until you run
-`editor: restart language server`.
+helper, `gauge-kotlin-helper`: one daemon per Gauge project, in the
+project's folder, stopped together with the runner it started when Zed
+closes the project. If the daemon stops while the project is open, the
+helper starts it again with the files you have open, unsaved changes
+included, up to five times within a minute; after that it stays stopped
+until you run `editor: restart language server`.
 
 ## Install
 
@@ -51,6 +51,28 @@ example after `gh auth setup-git`).
    Gauge's included, only in trusted projects.
 
 No settings are needed.
+
+## Which folders are Gauge projects
+
+A folder is a Gauge project when it holds `manifest.json`, as it is for
+Gauge itself. Open the project's folder in Zed, or a folder above it, such
+as a repository that keeps its Gauge tests in a folder of their own:
+
+- When the folder you open holds `manifest.json`, the daemon runs there.
+- Otherwise, a specification or concept you open belongs to the nearest
+  folder that holds `manifest.json`, from the file's own folder up to the
+  one you opened, and the daemon of that Gauge project runs in its folder.
+  Each Gauge project gets its own daemon, so specifications of two
+  projects in one window are each checked against their own project.
+  Project symbols (`project symbols: toggle`) come from the project of the
+  file you last worked in.
+- A file in no Gauge project keeps its colours and snippets, and nothing
+  else runs or is written for it. A `manifest.json` made while Zed is open,
+  in the file's folder or a folder above it, makes it part of a Gauge
+  project at once, without restarting Zed. Gauge reads `manifest.json`
+  when its daemon starts, so the daemon of such a project starts again
+  when you save a change to it, for example after filling in a new, empty
+  one.
 
 This extension covers specifications and concepts. Zed colours and checks
 the Kotlin files that implement the steps with its own Kotlin extension;
@@ -121,8 +143,8 @@ In a concept file:
 
 ## The helper's log
 
-The helper writes `logs/gauge-kotlin-helper.log` in the project directory,
-next to Gauge's own logs (Gauge's project template already keeps `logs/`
+The helper writes `logs/gauge-kotlin-helper.log` in the Gauge project's
+folder, next to Gauge's own logs (Gauge's project template already keeps `logs/`
 out of git). Each line holds the time in UTC, the helper's process id, and
 an event or a message with its direction: `zed -> gauge` or
 `gauge -> zed`, and, when the helper starts the daemon again,
@@ -185,6 +207,11 @@ A name takes `color`, `background_color`, `font_style` (`"italic"`) and
 and a dark one for example, an entry of its own.
 
 ## Known limits
+
+- A Gauge project inside the Gauge project you opened is served by the
+  daemon of the one you opened.
+- Deleting `manifest.json` while Zed is open leaves the daemon running
+  until you close the project.
 
 - With `allow_multiline_step = true` in a project's
   `env/default/default.properties`, Gauge reads the lines that follow a

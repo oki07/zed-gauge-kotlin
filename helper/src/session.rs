@@ -16,7 +16,7 @@ pub const REPLAY_INITIALIZE_ID: &str = "gauge-kotlin-helper:initialize";
 
 /// The error a request gets when the daemon stopped before answering it: the
 /// protocol's "the server cancelled the request", which Zed drops quietly.
-const SERVER_CANCELLED: i64 = -32802;
+pub const SERVER_CANCELLED: i64 = -32802;
 
 #[derive(Default)]
 pub struct Session {

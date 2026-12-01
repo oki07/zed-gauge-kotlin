@@ -43,6 +43,7 @@ fn passes_messages_through_to_gauge_daemon_and_logs_them() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
     echo_gauge(&dir.path().join("bin"));
 
     let mut helper = Command::new(HELPER)
@@ -79,6 +80,7 @@ fn passes_messages_through_to_gauge_daemon_and_logs_them() {
 #[test]
 fn says_so_when_gauge_is_not_on_path() {
     let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("manifest.json"), "{}").unwrap();
     let done = Command::new(HELPER)
         .arg("lsp")
         .current_dir(dir.path())

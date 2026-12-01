@@ -60,8 +60,8 @@ kill "$(cat "runner.$n")"
 exit 0
 "#;
 
-/// A project directory with the stand-in `gauge` on the PATH given to the
-/// helper.
+/// A Gauge project's directory with the stand-in `gauge` on the PATH given
+/// to the helper.
 struct Project {
     _dir: tempfile::TempDir,
     path: PathBuf,
@@ -74,6 +74,7 @@ impl Project {
         let path = dir.path().join("project");
         let bin = dir.path().join("bin");
         fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("manifest.json"), "{}").unwrap();
         fs::create_dir_all(&bin).unwrap();
         let gauge = bin.join("gauge");
         fs::write(&gauge, FAKE_GAUGE).unwrap();
