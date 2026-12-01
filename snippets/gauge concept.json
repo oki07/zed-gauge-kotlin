@@ -50,7 +50,7 @@
   "Concept heading": {
     "prefix": "spec",
     "body": [
-      "${1:SPECIFICATION_HEADING}",
+      "${1:CONCEPT_HEADING}",
       "====================="
     ]
   }
