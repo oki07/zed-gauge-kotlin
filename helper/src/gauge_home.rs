@@ -21,6 +21,10 @@ use serde_json::json;
 /// The language of the projects whose runner is replaced.
 const LANGUAGE: &str = "java";
 
+/// The start of a Gauge home's folder name, followed by the helper's
+/// process id, a dash and a number.
+const PREFIX: &str = "gauge-kotlin-helper-";
+
 /// A Gauge home made for one helper, removed when it is dropped.
 pub struct GaugeHome {
     path: PathBuf,
@@ -33,12 +37,10 @@ impl GaugeHome {
         let users = users_gauge_home()?;
         let helper = std::env::current_exe()?;
         let base = std::env::temp_dir();
+        remove_left_behind(&base);
         let mut attempt = 0;
         let path = loop {
-            let path = base.join(format!(
-                "gauge-kotlin-helper-{}-{attempt}",
-                std::process::id()
-            ));
+            let path = base.join(format!("{PREFIX}{}-{attempt}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => break path,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
@@ -95,6 +97,38 @@ impl Drop for GaugeHome {
     }
 }
 
+/// Removes the Gauge homes in `base` of helpers that no longer run, as one
+/// that was killed leaves its own: the folders named as [`GaugeHome::make`]
+/// names them whose process id is no process's.
+fn remove_left_behind(base: &Path) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(helper_of) else {
+            continue;
+        };
+        // SAFETY: kill(2) with signal 0 only asks whether the process
+        // exists, and touches no memory.
+        let gone = unsafe { libc::kill(pid, 0) } == -1
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if gone && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The process id in the name of a Gauge home's folder.
+fn helper_of(name: &str) -> Option<libc::pid_t> {
+    let (pid, attempt) = name.strip_prefix(PREFIX)?.split_once('-')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits(pid) || !digits(attempt) {
+        return None;
+    }
+    pid.parse().ok().filter(|pid| *pid > 0)
+}
+
 /// The user's Gauge home, where Gauge itself looks for it.
 fn users_gauge_home() -> io::Result<PathBuf> {
     users_gauge_home_from(std::env::var_os("GAUGE_HOME"), std::env::var_os("HOME"))
@@ -130,6 +164,42 @@ mod tests {
             Path::new("/Users/demo/.gauge")
         );
         assert!(users_gauge_home_from(None, None).is_err());
+    }
+
+    #[test]
+    fn the_homes_of_helpers_that_no_longer_run_are_removed_and_nothing_else() {
+        let base = tempfile::tempdir().unwrap();
+        let mut ended = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let ended_pid = ended.id();
+        ended.wait().unwrap();
+        let running_pid = std::process::id();
+        let names = [
+            format!("{PREFIX}{ended_pid}-0"),
+            format!("{PREFIX}{ended_pid}-1"),
+            format!("{PREFIX}{running_pid}-0"),
+            format!("{PREFIX}{ended_pid}-x"),
+            format!("other-{ended_pid}-0"),
+        ];
+        for name in &names {
+            fs::create_dir(base.path().join(name)).unwrap();
+            symlink(base.path(), base.path().join(name).join("config")).unwrap();
+        }
+        fs::write(base.path().join(format!("{PREFIX}{ended_pid}-2")), "a file").unwrap();
+        remove_left_behind(base.path());
+        let mut left: Vec<String> = fs::read_dir(base.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let mut kept = vec![
+            format!("{PREFIX}{ended_pid}-2"),
+            format!("{PREFIX}{ended_pid}-x"),
+            format!("{PREFIX}{running_pid}-0"),
+            format!("other-{ended_pid}-0"),
+        ];
+        kept.sort();
+        assert_eq!(left, kept);
     }
 
     #[test]

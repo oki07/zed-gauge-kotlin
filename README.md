@@ -95,7 +95,9 @@ Java project to Gauge (`"Language": "java"` in `manifest.json`), and
 Gauge's Java runner reads Java sources only. So the helper starts Gauge's
 daemon with a Gauge home of its own, in your system's folder for
 temporary files: your Gauge configuration and plugins, linked, with the
-helper itself in place of the Java runner. It reads the project's Kotlin
+helper itself in place of the Java runner. The helper removes it when it
+exits; one left by a helper that was killed is removed by the next helper
+that starts. It reads the project's Kotlin
 sources and answers Gauge's questions about them. Only the daemon uses
 it: specifications run with `gauge run` and Gauge's Java runner, as
 before. A step function's Kotlin is not compiled for this, so the steps
@@ -348,6 +350,10 @@ and a dark one for example, an entry of its own.
 
 ## Known limits
 
+- Java `@Step` methods in a Gauge project are not seen by Gauge's
+  language server while this extension's runner is in use: it reads
+  Kotlin sources only, so steps implemented in Java are shown as
+  undefined. `gauge run` still runs them.
 - A Gauge project inside the Gauge project you opened is served by the
   daemon of the one you opened.
 - Deleting `manifest.json` while Zed is open leaves the daemon running
