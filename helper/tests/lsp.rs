@@ -234,3 +234,67 @@ fn a_gauge_that_only_prints_a_line_and_exits_with_an_error_is_reported() {
     );
     assert!(!text.contains("Gauge version"), "{text}");
 }
+
+#[test]
+fn the_daemon_gets_the_plugins_and_configuration_of_the_gauge_home_in_gauge_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    let home = dir.path().join("second-home");
+    for folder in ["config", "plugins/xml-report/0.5.3", "plugins/java/1.0.1"] {
+        fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    // Asked for its version it prints nothing; as the daemon it records the
+    // Gauge home it was given, then echoes its input.
+    fs::write(
+        bin.join("gauge"),
+        "#!/bin/sh\n[ \"$1\" = daemon ] || exit 0\n\
+         ls \"$GAUGE_HOME/plugins\" > plugins\n\
+         readlink \"$GAUGE_HOME/config\" > config\n\
+         readlink \"$GAUGE_HOME/plugins/xml-report\" > xml-report\n\
+         cat \"$GAUGE_HOME\"/plugins/java/*/java.json > java.json\n\
+         exec cat\n",
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("GAUGE_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let mut input = helper.stdin.take().unwrap();
+    input.write_all(&frame(request)).unwrap();
+    input.flush().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    assert_eq!(read_frame(&mut output), request);
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+
+    let read = |name: &str| fs::read_to_string(project.join(name)).unwrap();
+    assert_eq!(read("plugins"), "java\nxml-report\n");
+    assert_eq!(read("config").trim(), home.join("config").to_str().unwrap());
+    assert_eq!(
+        read("xml-report").trim(),
+        home.join("plugins/xml-report").to_str().unwrap()
+    );
+    // The home's own Java runner is replaced by the helper.
+    let java: serde_json::Value = serde_json::from_str(&read("java.json")).unwrap();
+    assert_eq!(java["run"]["darwin"], serde_json::json!([HELPER, "runner"]));
+    let log = read("logs/gauge-kotlin-helper.log");
+    assert!(
+        log.contains(&format!(
+            "links the configuration and plugins of {} ",
+            home.display()
+        )),
+        "{log}"
+    );
+}

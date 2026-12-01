@@ -1,6 +1,6 @@
 //! The Gauge for Kotlin extension: starts the helper as the language server
-//! of Gauge specification and concept files, with the Gauge executable the
-//! user's settings name, if any.
+//! of Gauge specification and concept files, with the Gauge executable and
+//! the Gauge home the user's settings name, if any.
 
 use zed_extension_api::{self as zed, LanguageServerId, Result, Worktree, settings::LspSettings};
 
@@ -23,22 +23,29 @@ impl zed::Extension for GaugeKotlin {
         let command = worktree
             .which(HELPER)
             .ok_or_else(|| format!("{HELPER} was not found on PATH. Install it with: {INSTALL}"))?;
-        let mut args = vec!["lsp".to_string()];
-        // `"lsp": {"gauge": {"settings": {"gauge_path": "..."}}}`; the helper
-        // takes `gauge` on PATH without it.
+        // `"lsp": {"gauge": {"settings": {"gauge_path": "...", "gauge_home":
+        // "..."}}}`; an empty value counts as none.
         let settings = LspSettings::for_worktree(language_server_id.as_ref(), worktree)?.settings;
-        if let Some(gauge) = settings
-            .as_ref()
-            .and_then(|settings| settings.get("gauge_path")?.as_str())
-            .filter(|gauge| !gauge.is_empty())
-        {
-            args.extend(["--gauge".to_string(), gauge.to_string()]);
+        let setting = |key: &str| {
+            settings
+                .as_ref()
+                .and_then(|settings| settings.get(key)?.as_str())
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let mut args = vec!["lsp".to_string()];
+        // Without it the helper takes `gauge` on PATH.
+        if let Some(gauge) = setting("gauge_path") {
+            args.extend(["--gauge".to_string(), gauge]);
         }
-        Ok(zed::Command {
-            command,
-            args,
-            env: worktree.shell_env(),
-        })
+        let mut env = worktree.shell_env();
+        // The helper, and every Gauge it starts, takes the Gauge home from
+        // GAUGE_HOME; without the setting, the shell's, else `~/.gauge`.
+        if let Some(gauge_home) = setting("gauge_home") {
+            env.retain(|(name, _)| name != "GAUGE_HOME");
+            env.push(("GAUGE_HOME".to_string(), gauge_home));
+        }
+        Ok(zed::Command { command, args, env })
     }
 }
 

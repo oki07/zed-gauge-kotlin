@@ -94,8 +94,9 @@ runner of the project's language. A Gauge project with Kotlin steps is a
 Java project to Gauge (`"Language": "java"` in `manifest.json`), and
 Gauge's Java runner reads Java sources only. So the helper starts Gauge's
 daemon with a Gauge home of its own, in your system's folder for
-temporary files: your Gauge configuration and plugins, linked, with the
-helper itself in place of the Java runner. The helper removes it when it
+temporary files: your Gauge configuration and plugins
+([Gauge's home](#gauges-home)), linked, with the helper itself in place
+of the Java runner. The helper removes it when it
 exits; one left by a helper that was killed is removed by the next helper
 that starts. It reads the project's Kotlin
 sources and answers Gauge's questions about them. Only the daemon uses
@@ -159,6 +160,9 @@ so Gauge finds its tools there:
 - `gauge-kotlin-helper`: on the `PATH`.
 - `gauge`: the executable named in Zed's settings, else `gauge` on the
   `PATH` (see below).
+- Gauge's home, which holds its plugins and configuration: the folder
+  named in Zed's settings, else `GAUGE_HOME`, else `~/.gauge` (see
+  below).
 
 Tools that set these per directory, such as mise, asdf or direnv, work
 when your shell's startup files activate them. Gauge's daemon starts the
@@ -239,6 +243,37 @@ a broken `env` file, Zed shows an error message such as:
 > why.
 
 After fixing the cause, quit and reopen Zed.
+
+### Gauge's home
+
+Gauge keeps its plugins and configuration in its home: the folder in the
+environment variable `GAUGE_HOME`, else `~/.gauge`. To give Gauge's
+language server another one, name it in Zed's `settings.json`, beside
+`gauge_path` if you set that too:
+
+```json
+{
+  "lsp": {
+    "gauge": {
+      "settings": {
+        "gauge_home": "/Users/Shared/gauge"
+      }
+    }
+  }
+}
+```
+
+Give its full path: no `~` is expanded, and an empty one counts as none.
+It takes the place of the `GAUGE_HOME` of your shell for the helper and
+every Gauge it starts, and the daemon gets that home's configuration and
+plugins, with the helper in place of the Java runner
+([above](#kotlin-step-implementations)). The setting is read when Zed
+starts the language server, so after changing it quit and reopen Zed.
+
+Both settings, `gauge_path` and `gauge_home`, are for the language server
+alone: Zed's tasks cannot read them. A `gauge` command run in Zed's
+terminal or from a task is the `gauge` on that terminal's `PATH`, with
+that terminal's `GAUGE_HOME`, as in any other terminal.
 
 ## Snippets
 

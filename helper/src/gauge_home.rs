@@ -28,6 +28,8 @@ const PREFIX: &str = "gauge-kotlin-helper-";
 /// A Gauge home made for one helper, removed when it is dropped.
 pub struct GaugeHome {
     path: PathBuf,
+    /// The user's Gauge home it links.
+    users: PathBuf,
 }
 
 impl GaugeHome {
@@ -49,8 +51,8 @@ impl GaugeHome {
                 Err(error) => return Err(error),
             }
         };
-        let home = GaugeHome { path };
-        home.fill(&users, &helper)?;
+        let home = GaugeHome { path, users };
+        home.fill(&helper)?;
         Ok(home)
     }
 
@@ -58,7 +60,14 @@ impl GaugeHome {
         &self.path
     }
 
-    fn fill(&self, users: &Path, helper: &Path) -> io::Result<()> {
+    /// The user's Gauge home whose configuration and plugins it links:
+    /// GAUGE_HOME, else `~/.gauge`.
+    pub fn users(&self) -> &Path {
+        &self.users
+    }
+
+    fn fill(&self, helper: &Path) -> io::Result<()> {
+        let users = &self.users;
         let plugins = self.path.join("plugins");
         fs::create_dir(&plugins)?;
         let config = users.join("config");
@@ -210,8 +219,9 @@ mod tests {
         }
         let home = GaugeHome {
             path: tempfile::tempdir().unwrap().keep(),
+            users: users.path().to_path_buf(),
         };
-        home.fill(users.path(), Path::new("/bin/helper")).unwrap();
+        home.fill(Path::new("/bin/helper")).unwrap();
         let path = home.path().to_path_buf();
         assert_eq!(
             fs::read_link(path.join("config")).unwrap(),

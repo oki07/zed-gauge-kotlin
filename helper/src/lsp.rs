@@ -124,7 +124,9 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
     let gauge_home = match GaugeHome::make() {
         Ok(home) => {
             log.line(&format!(
-                "the daemon's Gauge home, which names this helper as the Java runner: {}",
+                "the daemon's Gauge home, which links the configuration and plugins of {} \
+                 and names this helper as the Java runner: {}",
+                home.users().display(),
                 home.path().display()
             ));
             Some(home)

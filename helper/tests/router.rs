@@ -131,16 +131,18 @@ struct Editor {
 
 impl Editor {
     fn start(opened: &Opened) -> Editor {
-        Editor::start_with(opened, &[])
+        Editor::start_with(opened, &[], &[])
     }
 
-    /// Starts the helper with `args` after `lsp`.
-    fn start_with(opened: &Opened, args: &[&str]) -> Editor {
+    /// Starts the helper with `args` after `lsp` and `env` added to its
+    /// environment.
+    fn start_with(opened: &Opened, args: &[&str], env: &[(&str, &Path)]) -> Editor {
         let mut helper = Command::new(HELPER)
             .arg("lsp")
             .args(args)
             .current_dir(&opened.root)
             .env("PATH", format!("{}:/usr/bin:/bin", opened.bin.display()))
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -616,7 +618,7 @@ fn each_project_runs_the_gauge_the_settings_name() {
     let gauge = opened.bin.join("gauge-elsewhere");
     fs::rename(opened.bin.join("gauge"), &gauge).unwrap();
     let project = opened.project("kotlin");
-    let mut editor = Editor::start_with(&opened, &["--gauge", gauge.to_str().unwrap()]);
+    let mut editor = Editor::start_with(&opened, &["--gauge", gauge.to_str().unwrap()], &[]);
     editor.initialize(&opened);
     let spec = opened.uri("kotlin/specs/a.spec");
     editor.open(&spec, "# A");
@@ -626,6 +628,49 @@ fn each_project_runs_the_gauge_the_settings_name() {
     assert_eq!(
         fs::read_to_string(project.join("starts")).unwrap(),
         "started\n"
+    );
+}
+
+#[test]
+fn each_project_s_daemon_gets_the_plugins_of_the_gauge_home_in_gauge_home() {
+    let opened = Opened::new();
+    let home = opened.root.parent().unwrap().join("second-home");
+    for folder in ["plugins/xml-report/0.5.3", "plugins/java/1.0.1"] {
+        fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    // The stand-in, started as the daemon, first records the plugins of the
+    // Gauge home it was given.
+    let gauge = opened.bin.join("gauge");
+    fs::rename(&gauge, opened.bin.join("fake-gauge")).unwrap();
+    fs::write(
+        &gauge,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = daemon ] && ls \"$GAUGE_HOME/plugins\" > plugins\n\
+             exec {} \"$@\"\n",
+            opened.bin.join("fake-gauge").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&gauge, fs::Permissions::from_mode(0o755)).unwrap();
+    let project = opened.project("kotlin");
+    let mut editor = Editor::start_with(&opened, &[], &[("GAUGE_HOME", &home)]);
+    editor.initialize(&opened);
+    let spec = opened.uri("kotlin/specs/a.spec");
+    editor.open(&spec, "# A");
+    editor.definition(2, &spec);
+    assert_eq!(editor.answer(2)["result"], "answered in kotlin");
+    assert!(editor.leave().success());
+    assert_eq!(
+        fs::read_to_string(project.join("plugins")).unwrap(),
+        "java\nxml-report\n"
+    );
+    assert!(
+        log(&project).contains(&format!(
+            "links the configuration and plugins of {} ",
+            home.display()
+        )),
+        "{}",
+        log(&project)
     );
 }
 
