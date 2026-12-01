@@ -294,7 +294,7 @@ impl Facts {
     fn of(text: &str) -> Facts {
         let mut parser = Parser::new();
         parser
-            .set_language(&tree_sitter_kotlin::language())
+            .set_language(&tree_sitter_kotlin_sg::LANGUAGE.into())
             .expect("the Kotlin grammar fits the tree-sitter library");
         let Some(tree) = parser.parse(text, None) else {
             return Facts::default();
@@ -344,6 +344,30 @@ impl Reader<'_> {
         Range {
             start: self.position(node.start_position()),
             end: self.position(node.end_position()),
+        }
+    }
+
+    /// `node`'s range, cut at the end of the line it starts on: a string
+    /// still being typed can run an annotation on to the end of the file.
+    fn first_line_range(&self, node: Node) -> Range {
+        let mut range = self.range(node);
+        if range.end.line > range.start.line {
+            let start = self.lines[range.start.line];
+            let line = self.text[start..].lines().next().unwrap_or("");
+            range.end = Position {
+                line: range.start.line,
+                character: line.encode_utf16().count(),
+            };
+        }
+        range
+    }
+
+    /// `node`'s source as a message quotes it: its first line only.
+    fn quote(&self, node: Node) -> String {
+        let source = self.source(node);
+        match source.lines().next() {
+            Some(first) if first.len() < source.len() => format!("{}…", first.trim_end()),
+            _ => source.to_string(),
         }
     }
 
@@ -484,7 +508,7 @@ impl Reader<'_> {
                     scope: scope.to_vec(),
                     texts,
                     has_alias,
-                    range: self.range(range),
+                    range: self.first_line_range(range),
                     function: self.range(function),
                 });
             }
@@ -520,7 +544,7 @@ impl Reader<'_> {
                 _ => {
                     texts.push(Expr::Unread(format!(
                         "the argument {} is not read",
-                        self.source(argument)
+                        self.quote(argument)
                     )));
                     continue;
                 }
@@ -564,7 +588,7 @@ impl Reader<'_> {
     }
 
     fn unread(&self, node: Node) -> Expr {
-        Expr::Unread(format!("{} is not a text it reads", self.source(node)))
+        Expr::Unread(format!("{} is not a text it reads", self.quote(node)))
     }
 
     /// A name such as `NAME` or `Texts.NAME`.
@@ -589,6 +613,11 @@ impl Reader<'_> {
 
     fn string(&self, node: Node) -> Expr {
         let raw = self.source(node).starts_with("\"\"\"");
+        // Kotlin ends a string in quotes on its line; the grammar lets one
+        // that is not closed yet run on to the next quote.
+        if !raw && self.source(node).contains('\n') {
+            return Expr::Unread("its string is not closed on its line".into());
+        }
         let mut parts = Vec::new();
         for child in named_children(node) {
             match child.kind() {
@@ -598,7 +627,7 @@ impl Reader<'_> {
                     None => {
                         return Expr::Unread(format!(
                             "{} has an escape it does not know",
-                            self.source(node)
+                            self.quote(node)
                         ));
                     }
                 },
@@ -609,6 +638,10 @@ impl Reader<'_> {
                     Some(inner) => parts.push(self.expr(inner)),
                     None => return self.unread(node),
                 },
+                // `$`, `${` and `}` around a template's name or expression.
+                "interpolation_identifier_start"
+                | "interpolation_expression_start"
+                | "interpolation_expression_end" => {}
                 _ => return self.unread(node),
             }
         }
@@ -980,6 +1013,163 @@ mod tests {
                 line: 11,
                 character: 1
             }
+        );
+    }
+
+    #[test]
+    fn top_level_functions_with_code_after_them() {
+        let steps = "@Step(\"A literal\")\nfun a() {}\n\n\
+             @Step(\"\"\"A raw string\"\"\")\nfun b() {}\n\n\
+             @Step(\"First\", \"Second\")\nfun c() {}\n\n\
+             @Step(value = [\"Third\", \"Fourth\"])\nfun d() {}\n\n\
+             @Step(\"Joined with \" + TEXT)\nfun e() {}\n\n\
+             @Step(TEXT)\nfun f() {}\n\n\
+             @Step(\"$TEXT in a template\")\nfun g() {}\n\n\
+             @com.thoughtworks.gauge.Step(\"Full name\")\nfun h() {}\n\n\
+             @GaugeStep(\"Import alias\")\nfun i() {}\n\n\
+             @[Step(\"In brackets\")]\nfun j() {}\n\n\
+             @Suppress(\"unused\")\n@Step(\"After another annotation\")\ninternal fun k() {}\n\n";
+        let read = [
+            "A literal",
+            "A raw string",
+            "After another annotation",
+            "Constant",
+            "Constant in a template",
+            "First",
+            "Fourth",
+            "Full name",
+            "Import alias",
+            "In brackets",
+            "Joined with Constant",
+            "Second",
+            "Third",
+        ];
+        for after in [
+            "",
+            "@Step(\"Last\")\nfun last() {}\n",
+            "fun plain() {}\n",
+            "class After\n",
+            "const val AFTER = \"After\"\n",
+            "// the end\n",
+        ] {
+            let (_root, mut index) = index(&[(
+                "src/test/kotlin/a/A.kt",
+                &format!(
+                    "package a\n\nimport com.thoughtworks.gauge.Step\n\
+                     import com.thoughtworks.gauge.Step as GaugeStep\n\n\
+                     const val TEXT = \"Constant\"\n\n{steps}{after}"
+                ),
+            )]);
+            let mut expected = read.to_vec();
+            if after.contains("Last") {
+                expected.push("Last");
+                expected.sort();
+            }
+            assert_eq!(
+                texts(&mut index),
+                expected,
+                "with {after:?} after the steps"
+            );
+            assert!(
+                messages(&mut index).is_empty(),
+                "with {after:?} after the steps"
+            );
+            let first = index.steps().named("A literal").next().unwrap().function;
+            assert_eq!(
+                (first.start, first.end),
+                (
+                    Position {
+                        line: 7,
+                        character: 0
+                    },
+                    Position {
+                        line: 8,
+                        character: 10
+                    }
+                ),
+                "with {after:?} after the steps"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_closing_brace_keeps_the_later_functions() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"Before\")\n    fun a() {\n        println()\n\n    \
+             @Step(\"After\")\n    fun b() {}\n\n    @Step(\"Last\")\n    fun c() {}\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["After", "Before", "Last"]);
+    }
+
+    #[test]
+    fn auto_closed_brackets_keep_the_other_functions() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"Before\")\n    fun a() {}\n\n    @Step()\n    fun b() {}\n\n    \
+             @Step(\"\")\n    fun c() {}\n\n    @Step(\"After\")\n    fun d() {}\n}\n",
+        );
+        assert_eq!(texts(&mut index), ["", "After", "Before"]);
+        assert_eq!(
+            messages(&mut index),
+            [
+                "This step text cannot be read: the annotation gives no text. Steps that use it \
+                 will be shown as undefined."
+            ]
+        );
+    }
+
+    fn warnings(index: &mut Index) -> Vec<(Range, String)> {
+        index
+            .steps()
+            .warnings
+            .values()
+            .flatten()
+            .map(|warning| (warning.range, warning.message.clone()))
+            .collect()
+    }
+
+    /// The first line of the annotation `    @Step("` on line 5.
+    const HALF_TYPED: Range = Range {
+        start: Position {
+            line: 5,
+            character: 4,
+        },
+        end: Position {
+            line: 5,
+            character: 11,
+        },
+    };
+
+    #[test]
+    fn a_string_not_closed_on_its_line_is_not_read_and_marked_on_that_line() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"\n    fun a() {}\n\n    @Step(\"After\")\n    fun b() {}\n}\n",
+        );
+        assert!(texts(&mut index).is_empty());
+        assert_eq!(
+            warnings(&mut index),
+            [(
+                HALF_TYPED,
+                "This step text cannot be read: its string is not closed on its line. Steps \
+                 that use it will be shown as undefined."
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_half_typed_text_is_quoted_and_marked_on_its_first_line_only() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"\n    fun a() {}\n\n    @Step(\"\"\"Raw\"\"\")\n    fun b() {}\n\n    \
+             @Step(\"Joined \" + \"text\")\n    fun c() {}\n}\n",
+        );
+        assert_eq!(
+            warnings(&mut index),
+            [(
+                HALF_TYPED,
+                "This step text cannot be read: \"… is not a text it reads. Steps that use it \
+                 will be shown as undefined."
+                    .to_string()
+            )]
         );
     }
 
