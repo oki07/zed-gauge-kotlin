@@ -92,7 +92,7 @@ struct State {
     from_projects: HashMap<String, (usize, Value)>,
     next_id: u64,
     /// The project of the document Zed last spoke of, which answers the
-    /// requests that are about no document.
+    /// requests that are about no document, such as workspace/symbol.
     active: Option<usize>,
     /// The project last asked for completions, which resolves them.
     completing: Option<usize>,
@@ -234,9 +234,12 @@ impl Router {
         let mut state = lock(&self.state);
         let document = &message["params"]["textDocument"];
         let Some(uri) = document["uri"].as_str() else {
+            // Before any document of a project was spoken of (its project
+            // was made later), the first project that runs.
+            let running = state.projects.iter().position(|p| p.helper.is_some());
             return match method {
                 "completionItem/resolve" => state.completing,
-                _ => state.active,
+                _ => state.active.or(running),
             };
         };
         let project = state.project_of_uri(uri);

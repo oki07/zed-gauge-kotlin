@@ -451,6 +451,12 @@ fn a_manifest_made_while_zed_is_open_starts_the_daemon_with_the_latest_text() {
                                                "type": 1}]}}),
     );
     editor.registration("textDocument/definition");
+    // No document has been spoken of since the project was made.
+    editor.send(
+        json!({"jsonrpc": "2.0", "id": 5, "method": "workspace/symbol",
+                       "params": {"query": ""}}),
+    );
+    assert_eq!(editor.answer(5)["result"], "answered in opened");
     editor.definition(4, &spec);
     assert_eq!(editor.answer(4)["result"], "answered in opened");
     assert!(editor.leave().success());

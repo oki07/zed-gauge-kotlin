@@ -66,8 +66,8 @@ as a repository that keeps its Gauge tests in a folder of their own:
   projects in one window are each checked against their own project.
   Project symbols (`project symbols: toggle`) come from the project of the
   file you last worked in.
-- A file in no Gauge project keeps its colours and snippets, and nothing
-  else runs or is written for it. A `manifest.json` made while Zed is open,
+- A file in no Gauge project keeps its colours and snippets; no daemon
+  runs for it, and nothing is written in its folder. A `manifest.json` made while Zed is open,
   in the file's folder or a folder above it, makes it part of a Gauge
   project at once, without restarting Zed. Gauge reads `manifest.json`
   when its daemon starts, so the daemon of such a project starts again
@@ -152,6 +152,12 @@ an event or a message with its direction: `zed -> gauge` or
 longer than 500 bytes is cut there and ends with its full length, such
 as `... (1116 bytes)`. An answer to one of Zed's requests ends with the
 time the request waited for it, such as `(answered in 3 ms)`.
+
+When the folder you opened is above the Gauge project, two helpers write
+to the project's log, each with its own process id: the one Zed started
+in the opened folder, which says when it started the project's own
+helper and what it gave Zed, and the project's own helper, which runs
+the daemon and logs the messages.
 
 When the log reaches 10 MB, the helper renames it to
 `gauge-kotlin-helper.log.old`, replacing the one renamed before, and
