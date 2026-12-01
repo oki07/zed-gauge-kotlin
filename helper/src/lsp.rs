@@ -2,24 +2,57 @@
 //!
 //! Every message is passed on unchanged, byte for byte, and written to the
 //! log with its direction: whole up to [`LOGGED_BYTES`], cut there when it
-//! is longer.
+//! is longer. An answer of the daemon's is logged with the time the request
+//! waited for it.
+//!
+//! When the daemon stops without the editor having asked it to, the helper
+//! answers the requests it left unanswered with an error, starts it again
+//! and brings it to where the editor left the one before (see [`Session`]),
+//! so that Gauge's features come back without the editor doing anything.
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
-use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{ChildStdin, ExitCode, ExitStatus};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
+use crate::daemon::Daemon;
 use crate::log::Log;
+use crate::session::{REPLAY_INITIALIZE_ID, Session};
 
 /// How long the daemon is given to exit by itself after the editor has
-/// closed the connection, before it is stopped.
+/// closed the connection, before it and what it started are stopped.
 const DAEMON_EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// The daemon is started again at most this many times within
+/// [`RESTART_WINDOW`]: one that stops more often has something that makes
+/// it stop every time, and starting it again would only repeat that.
+const RESTART_LIMIT: usize = 5;
+const RESTART_WINDOW: Duration = Duration::from_secs(60);
 
 /// How much of a message the log keeps: its id, its method and the document
 /// it is about, but not the whole text of the document that Zed sends on
 /// every change.
 const LOGGED_BYTES: usize = 500;
+
+/// What the two directions share.
+struct Shared {
+    /// The running daemon's input. Held while a message of the editor's is
+    /// noted and written to it, and for the whole of a restart, so that each
+    /// message goes either to the daemon that stopped, and is part of the
+    /// replay, or to the new one after the replay.
+    to_daemon: Mutex<Option<ChildStdin>>,
+    /// Held only briefly, never while a pipe is read or written.
+    state: Mutex<State>,
+}
+
+struct State {
+    session: Session,
+    daemon: Daemon,
+}
 
 pub fn run() -> ExitCode {
     let project = match std::env::current_dir() {
@@ -36,13 +69,93 @@ pub fn run() -> ExitCode {
         project.display()
     ));
 
-    let mut daemon = match Command::new("gauge")
-        .args(["daemon", "--lsp"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-    {
-        Ok(daemon) => daemon,
+    let Some((daemon, to_daemon, from_daemon)) = start(&log) else {
+        return ExitCode::FAILURE;
+    };
+    let shared = Arc::new(Shared {
+        to_daemon: Mutex::new(Some(to_daemon)),
+        state: Mutex::new(State {
+            session: Session::default(),
+            daemon,
+        }),
+    });
+    thread::spawn({
+        let shared = Arc::clone(&shared);
+        let log = log.clone();
+        move || from_editor(&shared, &log)
+    });
+
+    // Only this thread writes to the editor.
+    let mut to_editor = io::stdout().lock();
+    let mut from_daemon = BufReader::new(from_daemon);
+    let mut restarts = VecDeque::new();
+    loop {
+        if let Err(error) = from_daemon_to_editor(&mut from_daemon, &mut to_editor, &shared, &log) {
+            log.line(&format!(
+                "passing on the daemon's messages stopped: {error}"
+            ));
+        }
+        let status = wait(&shared);
+        log.line(&format!("the daemon exited: {status}"));
+        // Its runner, if it outlived the daemon.
+        lock(&shared.state).daemon.kill_group();
+
+        let mut to_daemon = lock(&shared.to_daemon);
+        let mut state = lock(&shared.state);
+        if state.session.closing {
+            return exit_code(status);
+        }
+        if !state.session.ready {
+            log.line("the daemon stopped before it answered initialize; it is not started again");
+            return ExitCode::FAILURE;
+        }
+        restarts.retain(|at: &Instant| at.elapsed() < RESTART_WINDOW);
+        if restarts.len() >= RESTART_LIMIT {
+            log.line(&format!(
+                "the daemon was started again {RESTART_LIMIT} times within {} s; \
+                 it is not started again",
+                RESTART_WINDOW.as_secs()
+            ));
+            return ExitCode::FAILURE;
+        }
+        restarts.push_back(Instant::now());
+        log.line("the editor did not ask the daemon to stop; starting it again");
+        let answers = state.session.daemon_stopped();
+        let Some((daemon, mut input, output)) = start(&log) else {
+            return ExitCode::FAILURE;
+        };
+        state.daemon = daemon;
+        let replay = state.session.replay();
+        drop(state);
+        for answer in &answers {
+            if let Err(error) = send(&mut to_editor, answer, "helper -> zed", &log) {
+                log.line(&format!("writing to the editor failed: {error}"));
+            }
+        }
+        from_daemon = BufReader::new(output);
+        if let Some(replay) = replay
+            && let Err(error) = bring_up(
+                replay,
+                &mut input,
+                &mut from_daemon,
+                &mut to_editor,
+                &shared,
+                &log,
+            )
+        {
+            log.line(&format!("bringing the daemon up stopped: {error}"));
+        }
+        *to_daemon = Some(input);
+    }
+}
+
+/// Starts the daemon, saying in the log what happened.
+fn start(log: &Log) -> Option<(Daemon, ChildStdin, std::process::ChildStdout)> {
+    match Daemon::start() {
+        Ok((daemon, input, output)) => {
+            log.line(&format!("started gauge daemon --lsp, pid {}", daemon.id()));
+            Some((daemon, input, output))
+        }
         Err(error) => {
             let message = if error.kind() == io::ErrorKind::NotFound {
                 "gauge was not found on PATH".to_string()
@@ -51,71 +164,65 @@ pub fn run() -> ExitCode {
             };
             log.line(&message);
             eprintln!("gauge-kotlin-helper: {message}");
-            return ExitCode::FAILURE;
+            None
         }
-    };
-    log.line(&format!("started gauge daemon --lsp, pid {}", daemon.id()));
-
-    let to_daemon = daemon.stdin.take().expect("the daemon's input is piped");
-    let from_daemon = daemon.stdout.take().expect("the daemon's output is piped");
-    let daemon = Arc::new(Mutex::new(daemon));
-
-    let editor_side = {
-        let log = log.clone();
-        let daemon = Arc::clone(&daemon);
-        move || {
-            let mut to_daemon = to_daemon;
-            let result = forward(
-                &mut io::stdin().lock(),
-                &mut to_daemon,
-                &log,
-                "zed -> gauge",
-            );
-            match result {
-                Ok(()) => log.line("the editor closed the connection"),
-                Err(error) => log.line(&format!("reading from the editor stopped: {error}")),
-            }
-            drop(to_daemon);
-            stop_after_grace(&daemon, &log);
-        }
-    };
-    thread::spawn(editor_side);
-
-    let result = forward(
-        &mut BufReader::new(from_daemon),
-        &mut io::stdout().lock(),
-        &log,
-        "gauge -> zed",
-    );
-    if let Err(error) = result {
-        log.line(&format!("reading from the daemon stopped: {error}"));
-    }
-    let status = wait(&daemon);
-    log.line(&format!("the daemon exited: {status}"));
-    match status.code() {
-        Some(0) => ExitCode::SUCCESS,
-        _ => ExitCode::FAILURE,
     }
 }
 
-/// Gives the daemon a moment to exit after its input was closed, then stops it.
-fn stop_after_grace(daemon: &Mutex<Child>, log: &Log) {
+/// Passes the editor's messages to the daemon until the editor closes the
+/// connection, then lets the daemon go.
+fn from_editor(shared: &Shared, log: &Log) {
+    let mut input = io::stdin().lock();
+    loop {
+        match read_message(&mut input) {
+            Ok(Some(message)) => {
+                log.line(&format!("zed -> gauge {}", logged(&message.body)));
+                let mut to_daemon = lock(&shared.to_daemon);
+                lock(&shared.state).session.note_from_editor(&message.body);
+                if let Some(daemon) = to_daemon.as_mut() {
+                    // A daemon that has stopped takes nothing more; what this
+                    // message changed is replayed to the next one.
+                    let _ = write_message(daemon, &message.header, &message.body);
+                }
+            }
+            Ok(None) => {
+                log.line("the editor closed the connection");
+                break;
+            }
+            Err(error) => {
+                log.line(&format!("reading from the editor stopped: {error}"));
+                break;
+            }
+        }
+    }
+    {
+        let mut to_daemon = lock(&shared.to_daemon);
+        lock(&shared.state).session.closing = true;
+        // Closing the daemon's input asks it to exit.
+        *to_daemon = None;
+    }
+    stop_after_grace(shared, log);
+}
+
+/// Gives the daemon a moment to exit after its input was closed, then stops
+/// it and every process it started.
+fn stop_after_grace(shared: &Shared, log: &Log) {
     let deadline = Instant::now() + DAEMON_EXIT_GRACE;
     while Instant::now() < deadline {
-        if let Ok(Some(_)) = daemon.lock().expect("daemon lock").try_wait() {
+        if let Ok(Some(_)) = lock(&shared.state).daemon.try_wait() {
             return;
         }
         thread::sleep(Duration::from_millis(20));
     }
     log.line("the daemon did not exit after its input was closed; stopping it");
-    let _ = daemon.lock().expect("daemon lock").kill();
+    lock(&shared.state).daemon.kill_group();
 }
 
 /// Waits for the daemon without holding the lock, so that the other side can
 /// still stop it.
-fn wait(daemon: &Mutex<Child>) -> std::process::ExitStatus {
+fn wait(shared: &Shared) -> ExitStatus {
     loop {
-        match daemon.lock().expect("daemon lock").try_wait() {
+        match lock(&shared.state).daemon.try_wait() {
             Ok(Some(status)) => return status,
             Ok(None) => {}
             Err(error) => panic!("cannot wait for the daemon: {error}"),
@@ -124,21 +231,94 @@ fn wait(daemon: &Mutex<Child>) -> std::process::ExitStatus {
     }
 }
 
-/// Copies messages from `input` to `output` until `input` ends, logging each
-/// one with `direction`.
-pub fn forward(
+fn exit_code(status: ExitStatus) -> ExitCode {
+    match status.code() {
+        Some(0) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Passes the daemon's messages to the editor until the daemon's output ends.
+fn from_daemon_to_editor(
     input: &mut impl BufRead,
     output: &mut impl Write,
+    shared: &Shared,
     log: &Log,
-    direction: &str,
 ) -> io::Result<()> {
     while let Some(message) = read_message(input)? {
-        log.line(&format!("{direction} {}", logged(&message.body)));
-        output.write_all(&message.header)?;
-        output.write_all(&message.body)?;
-        output.flush()?;
+        pass_on(&message, output, shared, log)?;
     }
     Ok(())
+}
+
+/// Passes one message of the daemon's to the editor.
+fn pass_on(
+    message: &Message,
+    output: &mut impl Write,
+    shared: &Shared,
+    log: &Log,
+) -> io::Result<()> {
+    let answered = lock(&shared.state).session.note_from_daemon(&message.body);
+    match answered {
+        Some(request) => log.line(&format!(
+            "gauge -> zed {} (answered in {} ms)",
+            logged(&message.body),
+            request.waited().as_millis()
+        )),
+        None => log.line(&format!("gauge -> zed {}", logged(&message.body))),
+    }
+    write_message(output, &message.header, &message.body)
+}
+
+/// Brings a daemon started again to where the editor left the one before:
+/// sends it the editor's `initialize`, keeps its answer from the editor
+/// while passing on whatever else it says, then sends the rest of the
+/// replay. Returns early when the daemon's output ends.
+fn bring_up(
+    (initialize, rest): (Value, Vec<Value>),
+    to_daemon: &mut impl Write,
+    from_daemon: &mut impl BufRead,
+    to_editor: &mut impl Write,
+    shared: &Shared,
+    log: &Log,
+) -> io::Result<()> {
+    send(to_daemon, &initialize, "helper -> gauge", log)?;
+    loop {
+        let Some(message) = read_message(from_daemon)? else {
+            return Ok(());
+        };
+        let answer = serde_json::from_slice::<Value>(&message.body).ok();
+        if let Some(answer) =
+            answer.filter(|a| a["id"] == REPLAY_INITIALIZE_ID && a.get("method").is_none())
+        {
+            log.line(&format!("gauge -> helper {}", logged(&message.body)));
+            lock(&shared.state).session.ready = answer.get("result").is_some();
+            break;
+        }
+        pass_on(&message, to_editor, shared, log)?;
+    }
+    for message in &rest {
+        send(to_daemon, message, "helper -> gauge", log)?;
+    }
+    Ok(())
+}
+
+/// Writes a message the helper made itself, and logs it under `direction`.
+fn send(output: &mut impl Write, message: &Value, direction: &str, log: &Log) -> io::Result<()> {
+    let body = message.to_string().into_bytes();
+    log.line(&format!("{direction} {}", logged(&body)));
+    let header = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    write_message(output, &header, &body)
+}
+
+fn write_message(output: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {
+    output.write_all(header)?;
+    output.write_all(body)?;
+    output.flush()
 }
 
 /// A message's content as the log shows it: whole up to [`LOGGED_BYTES`],
@@ -289,13 +469,15 @@ mod tests {
     }
 
     #[test]
-    fn forward_passes_messages_through_unchanged() {
+    fn messages_are_written_as_they_were_read() {
         let mut input = frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#);
         input.extend(b"Content-Length: 2\r\nContent-Type: x\r\n\r\n{}");
         input.extend(frame(&format!(r#"{{"text":"{}"}}"#, "x".repeat(5000))));
         let mut output = Vec::new();
-        let log = Log::open(tempfile::tempdir().unwrap().path());
-        forward(&mut &input[..], &mut output, &log, "test").unwrap();
+        let mut reader = &input[..];
+        while let Some(message) = read_message(&mut reader).unwrap() {
+            write_message(&mut output, &message.header, &message.body).unwrap();
+        }
         assert_eq!(output, input);
     }
 

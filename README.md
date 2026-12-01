@@ -6,7 +6,12 @@ projects whose steps are written in Kotlin.
 It gives specification (`.spec`) and concept (`.cpt`) files their own
 languages, "Gauge Specification" and "Gauge Concept", and starts Gauge's
 language server (`gauge daemon --lsp`) for them through a small native
-helper, `gauge-kotlin-helper`.
+helper, `gauge-kotlin-helper`: one daemon per project, stopped together
+with the runner it started when Zed closes the project. If the daemon
+stops while the project is open, the helper starts it again with the
+files you have open, unsaved changes included, up to five times within a
+minute; after that it stays stopped until you run
+`editor: restart language server`.
 
 ## Install
 
@@ -120,8 +125,11 @@ The helper writes `logs/gauge-kotlin-helper.log` in the project directory,
 next to Gauge's own logs (Gauge's project template already keeps `logs/`
 out of git). Each line holds the time in UTC, the helper's process id, and
 an event or a message with its direction: `zed -> gauge` or
-`gauge -> zed`. A message longer than 500 bytes is cut there and ends
-with its full length, such as `... (1116 bytes)`.
+`gauge -> zed`, and, when the helper starts the daemon again,
+`helper -> gauge`, `gauge -> helper` and `helper -> zed`. A message
+longer than 500 bytes is cut there and ends with its full length, such
+as `... (1116 bytes)`. An answer to one of Zed's requests ends with the
+time the request waited for it, such as `(answered in 3 ms)`.
 
 When the log reaches 10 MB, the helper renames it to
 `gauge-kotlin-helper.log.old`, replacing the one renamed before, and

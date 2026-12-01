@@ -1,0 +1,372 @@
+//! The `lsp` command when the daemon stops: with a stand-in `gauge` on PATH
+//! that speaks just enough of the protocol, starts a stand-in runner in its
+//! process group, and notes what each of its starts received.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
+
+/// `gauge daemon --lsp`, standing in. Start n writes n to `starts`, the
+/// pid of its runner (a sleep) to `runner.<n>` and every message it gets
+/// to `received.<n>`. It answers initialize, shutdown and test/ping, stops
+/// its runner and exits on exit, and exits on test/die without answering,
+/// leaving its runner. With a file `stops-at-once` it exits before reading
+/// anything; with `lingers`, it stays after its input ends.
+const FAKE_GAUGE: &str = r#"#!/bin/sh
+n=$(( $(cat starts 2>/dev/null || echo 0) + 1 ))
+echo "$n" > starts
+[ -e stops-at-once ] && exit 1
+# Like Gauge's runner, it has neither the daemon's input nor its output.
+sleep 60 </dev/null >/dev/null &
+echo $! > "runner.$n"
+answer() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"
+}
+length=0
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  case "$line" in
+    Content-Length:*) length=${line#Content-Length: } ;;
+    "")
+      body=$(dd bs=1 count="$length" 2>/dev/null)
+      printf '%s\n' "$body" >> "received.$n"
+      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+      case "$body" in
+        *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
+        *'"method":"shutdown"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}" ;;
+        *'"method":"test/ping"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":\"pong from start $n\"}" ;;
+        *'"method":"exit"'*) kill "$(cat "runner.$n")"; exit 0 ;;
+        *'"method":"test/die"'*) exit 1 ;;
+      esac ;;
+  esac
+done
+[ -e lingers ] && sleep 60
+exit 0
+"#;
+
+/// A project directory with the stand-in `gauge` on the PATH given to the
+/// helper.
+struct Project {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    bin: PathBuf,
+}
+
+impl Project {
+    fn new() -> Project {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project");
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&path).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let gauge = bin.join("gauge");
+        fs::write(&gauge, FAKE_GAUGE).unwrap();
+        fs::set_permissions(&gauge, fs::Permissions::from_mode(0o755)).unwrap();
+        Project {
+            _dir: dir,
+            path,
+            bin,
+        }
+    }
+
+    fn file(&self, name: &str) -> String {
+        fs::read_to_string(self.path.join(name)).unwrap_or_default()
+    }
+
+    fn starts(&self) -> String {
+        self.file("starts").trim().to_string()
+    }
+
+    fn received(&self, start: u32) -> Vec<Value> {
+        self.file(&format!("received.{start}"))
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn runner(&self, start: u32) -> String {
+        self.file(&format!("runner.{start}")).trim().to_string()
+    }
+
+    fn log(&self) -> String {
+        self.file("logs/gauge-kotlin-helper.log")
+    }
+}
+
+/// The editor's side of a running helper.
+struct Editor {
+    helper: Child,
+    input: Option<ChildStdin>,
+    messages: Receiver<Value>,
+}
+
+impl Editor {
+    fn start(project: &Project) -> Editor {
+        let mut helper = Command::new(HELPER)
+            .arg("lsp")
+            .current_dir(&project.path)
+            .env("PATH", format!("{}:/usr/bin:/bin", project.bin.display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = helper.stdin.take();
+        let mut output = BufReader::new(helper.stdout.take().unwrap());
+        let (sender, messages) = mpsc::channel();
+        thread::spawn(move || {
+            while let Some(message) = read_frame(&mut output) {
+                if sender.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        Editor {
+            helper,
+            input,
+            messages,
+        }
+    }
+
+    fn send(&mut self, message: Value) {
+        let body = message.to_string();
+        let input = self.input.as_mut().unwrap();
+        write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        input.flush().unwrap();
+    }
+
+    /// The next message from the helper, waiting at most ten seconds.
+    fn receive(&self) -> Value {
+        self.messages
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no message from the helper within ten seconds")
+    }
+
+    /// The answer with this id, passing over the messages before it.
+    fn answer(&self, id: Value) -> Value {
+        loop {
+            let message = self.receive();
+            if message["id"] == id && message.get("method").is_none() {
+                return message;
+            }
+        }
+    }
+
+    fn initialize(&mut self) {
+        self.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                         "params": {"rootUri": "file:///project"}}));
+        assert!(self.answer(json!(0))["result"]["capabilities"].is_object());
+        self.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    }
+
+    fn close(&mut self) {
+        self.input = None;
+    }
+
+    fn exit_status(&mut self, within: Duration) -> ExitStatus {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(status) = self.helper.try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the helper did not exit within {within:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        let _ = self.helper.kill();
+    }
+}
+
+fn read_frame(output: &mut impl BufRead) -> Option<Value> {
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if output.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("Content-Length: ") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    output.read_exact(&mut body).ok()?;
+    Some(serde_json::from_slice(&body).unwrap())
+}
+
+/// Whether a process with this id runs (an exited one is gone at once:
+/// whatever the helper leaves behind is adopted and reaped by launchd).
+fn running(pid: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let alive = Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if !alive {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+fn did_open(uri: &str, version: u32, text: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument":
+        {"uri": uri, "languageId": "gauge", "version": version, "text": text}}})
+}
+
+#[test]
+fn a_daemon_that_stops_is_started_again_where_the_editor_left_it() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.send(did_open("file:///project/a.spec", 0, "# A"));
+    editor.send(did_open("file:///project/b.spec", 0, "# B"));
+    editor.send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": "file:///project/a.spec", "version": 3},
+        "contentChanges": [{"text": "# A ✓ changed"}]}}),
+    );
+    editor.send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {
+        "textDocument": {"uri": "file:///project/b.spec"}}}),
+    );
+
+    // The daemon stops while it owes an answer.
+    editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/die"}));
+    let answer = editor.answer(json!(1));
+    assert_eq!(answer["error"]["code"], json!(-32802), "{answer}");
+
+    // The next request is answered by the daemon started again, which got
+    // the editor's initialize under the helper's id (and its answer went to
+    // no one), initialized, and the open document as it is now.
+    editor.send(json!({"jsonrpc": "2.0", "id": 2, "method": "test/ping"}));
+    assert_eq!(
+        editor.answer(json!(2))["result"],
+        json!("pong from start 2")
+    );
+    assert_eq!(project.starts(), "2");
+    let received: Vec<_> = project
+        .received(2)
+        .into_iter()
+        .map(|m| (m["method"].clone(), m["id"].clone(), m["params"].clone()))
+        .collect();
+    assert_eq!(
+        received,
+        [
+            (
+                json!("initialize"),
+                json!("gauge-kotlin-helper:initialize"),
+                json!({"rootUri": "file:///project"})
+            ),
+            (json!("initialized"), Value::Null, json!({})),
+            (
+                json!("textDocument/didOpen"),
+                Value::Null,
+                json!({"textDocument": {"uri": "file:///project/a.spec", "languageId": "gauge",
+                       "version": 3, "text": "# A ✓ changed"}})
+            ),
+            (json!("test/ping"), json!(2), Value::Null),
+        ]
+    );
+    // The runner the first daemon left is gone; the second one's runs.
+    assert!(!running(&project.runner(1)));
+    assert!(running(&project.runner(2)));
+
+    // Asked to stop, the daemon is not started again.
+    editor.send(json!({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}));
+    assert_eq!(editor.answer(json!(3))["result"], Value::Null);
+    editor.send(json!({"jsonrpc": "2.0", "method": "exit"}));
+    assert!(editor.exit_status(Duration::from_secs(5)).success());
+    assert_eq!(project.starts(), "2");
+    assert!(!running(&project.runner(2)));
+
+    let log = project.log();
+    assert!(log.contains("starting it again"), "{log}");
+    assert!(
+        log.contains(
+            r#"gauge -> helper {"jsonrpc":"2.0","id":"gauge-kotlin-helper:initialize","result""#
+        ),
+        "{log}"
+    );
+    assert!(
+        log.contains(
+            r#"gauge -> zed {"jsonrpc":"2.0","id":2,"result":"pong from start 2"} (answered in "#
+        ),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_daemon_that_stops_before_it_answered_initialize_is_not_started_again() {
+    let project = Project::new();
+    fs::write(project.path.join("stops-at-once"), "").unwrap();
+    let mut editor = Editor::start(&project);
+    editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
+    assert!(!editor.exit_status(Duration::from_secs(5)).success());
+    assert_eq!(project.starts(), "1");
+    assert!(
+        project.log().contains("it is not started again"),
+        "{}",
+        project.log()
+    );
+}
+
+#[test]
+fn a_daemon_that_keeps_stopping_is_given_up() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    for id in 1..=5 {
+        editor.send(json!({"jsonrpc": "2.0", "id": id, "method": "test/die"}));
+        assert_eq!(editor.answer(json!(id))["error"]["code"], json!(-32802));
+    }
+    editor.send(json!({"jsonrpc": "2.0", "id": 6, "method": "test/die"}));
+    assert!(!editor.exit_status(Duration::from_secs(10)).success());
+    assert_eq!(project.starts(), "6");
+}
+
+#[test]
+fn a_daemon_that_stays_after_the_editor_left_is_stopped_with_its_runner() {
+    let project = Project::new();
+    fs::write(project.path.join("lingers"), "").unwrap();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.close();
+    let started = Instant::now();
+    editor.exit_status(Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_millis(1500));
+    assert!(!running(&project.runner(1)));
+    assert_eq!(project.starts(), "1");
+}
+
+#[test]
+fn a_daemon_that_exits_when_the_editor_left_is_not_started_again() {
+    let project = Project::new();
+    let mut editor = Editor::start(&project);
+    editor.initialize();
+    editor.close();
+    assert!(editor.exit_status(Duration::from_secs(3)).success());
+    assert!(!running(&project.runner(1)));
+    assert_eq!(project.starts(), "1");
+}

@@ -1,0 +1,374 @@
+//! What the editor has told the daemon, kept so that a daemon started again
+//! after the last one stopped can be brought to where the editor left it:
+//! the editor's `initialize` and `initialized`, and every open document with
+//! its latest text. Also the editor's requests that the daemon has not
+//! answered yet, and since when they wait.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// The id of the `initialize` request the helper sends to a daemon it has
+/// started again. The editor's ids are its own; a string with the helper's
+/// name does not meet them.
+pub const REPLAY_INITIALIZE_ID: &str = "gauge-kotlin-helper:initialize";
+
+/// The error a request gets when the daemon stopped before answering it: the
+/// protocol's "the server cancelled the request", which Zed drops quietly.
+const SERVER_CANCELLED: i64 = -32802;
+
+#[derive(Default)]
+pub struct Session {
+    initialize: Option<Value>,
+    initialized: bool,
+    documents: BTreeMap<String, Document>,
+    pending: HashMap<String, Request>,
+    /// The editor asked the daemon to shut down or to exit.
+    pub closing: bool,
+    /// The running daemon has answered `initialize`.
+    pub ready: bool,
+}
+
+struct Document {
+    language_id: Value,
+    version: Value,
+    text: Value,
+}
+
+/// A request of the editor's that the daemon has not answered yet.
+pub struct Request {
+    id: Value,
+    pub method: String,
+    sent: Instant,
+}
+
+impl Request {
+    pub fn waited(&self) -> Duration {
+        self.sent.elapsed()
+    }
+}
+
+impl Session {
+    /// Takes note of a message from the editor on its way to the daemon.
+    pub fn note_from_editor(&mut self, body: &[u8]) {
+        let Ok(message) = serde_json::from_slice::<Value>(body) else {
+            return;
+        };
+        let Some(method) = message.get("method").and_then(Value::as_str) else {
+            return;
+        };
+        if let Some(id) = message.get("id") {
+            self.pending.insert(
+                id.to_string(),
+                Request {
+                    id: id.clone(),
+                    method: method.to_string(),
+                    sent: Instant::now(),
+                },
+            );
+        }
+        let params = &message["params"];
+        let document = &params["textDocument"];
+        let uri = document["uri"].as_str();
+        match method {
+            "initialize" => self.initialize = Some(message.clone()),
+            "initialized" => self.initialized = true,
+            "shutdown" | "exit" => self.closing = true,
+            "textDocument/didOpen" => {
+                if let Some(uri) = uri {
+                    self.documents.insert(
+                        uri.to_string(),
+                        Document {
+                            language_id: document["languageId"].clone(),
+                            version: document["version"].clone(),
+                            text: document["text"].clone(),
+                        },
+                    );
+                }
+            }
+            "textDocument/didChange" => {
+                // The daemon asks for whole documents (its textDocumentSync
+                // is 1, full), so the last change holds the whole text.
+                let text = params["contentChanges"]
+                    .as_array()
+                    .and_then(|changes| changes.last())
+                    .map(|change| &change["text"]);
+                if let (Some(open), Some(text)) =
+                    (uri.and_then(|uri| self.documents.get_mut(uri)), text)
+                {
+                    open.version = document["version"].clone();
+                    open.text = text.clone();
+                }
+            }
+            "textDocument/didClose" => {
+                if let Some(uri) = uri {
+                    self.documents.remove(uri);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes note of a message from the daemon on its way to the editor, and
+    /// gives the editor's request it answers, if it answers one.
+    pub fn note_from_daemon(&mut self, body: &[u8]) -> Option<Request> {
+        let message = serde_json::from_slice::<Value>(body).ok()?;
+        if message.get("method").is_some() {
+            return None;
+        }
+        let request = self.pending.remove(&message.get("id")?.to_string())?;
+        if request.method == "initialize" && message.get("result").is_some() {
+            self.ready = true;
+        }
+        Some(request)
+    }
+
+    /// The messages that bring a daemon started again to where the editor
+    /// left the one before: the editor's `initialize` under the helper's own
+    /// id, whose answer the editor does not get, and, once that is answered,
+    /// `initialized` and one `didOpen` per open document. `None` when the
+    /// editor has not initialized a daemon.
+    pub fn replay(&self) -> Option<(Value, Vec<Value>)> {
+        let mut initialize = self.initialize.clone()?;
+        initialize["id"] = json!(REPLAY_INITIALIZE_ID);
+        let mut rest = Vec::new();
+        if self.initialized {
+            rest.push(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+        }
+        for (uri, document) in &self.documents {
+            rest.push(json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {
+                    "uri": uri,
+                    "languageId": document.language_id,
+                    "version": document.version,
+                    "text": document.text,
+                }},
+            }));
+        }
+        Some((initialize, rest))
+    }
+
+    /// Forgets the daemon that stopped, and gives an error answer for each
+    /// request of the editor's it left unanswered, oldest first.
+    pub fn daemon_stopped(&mut self) -> Vec<Value> {
+        self.ready = false;
+        let mut unanswered: Vec<Request> = self.pending.drain().map(|(_, r)| r).collect();
+        unanswered.sort_by_key(|request| request.sent);
+        unanswered
+            .into_iter()
+            .map(|request| {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": request.id,
+                    "error": {
+                        "code": SERVER_CANCELLED,
+                        "message": "Gauge stopped before it answered this request",
+                    },
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send(session: &mut Session, message: Value) {
+        session.note_from_editor(message.to_string().as_bytes());
+    }
+
+    fn answer(session: &mut Session, message: Value) -> Option<Request> {
+        session.note_from_daemon(message.to_string().as_bytes())
+    }
+
+    fn opened(session: &mut Session, uri: &str, text: &str) {
+        send(
+            session,
+            json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument":
+                {"uri": uri, "languageId": "gauge", "version": 0, "text": text}}}),
+        );
+    }
+
+    fn initialized(session: &mut Session) {
+        send(
+            session,
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"rootUri": "file:///p"}}),
+        );
+        answer(
+            session,
+            json!({"jsonrpc": "2.0", "id": 0, "result": {"capabilities": {}}}),
+        );
+        send(
+            session,
+            json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        );
+    }
+
+    #[test]
+    fn replays_initialize_under_its_own_id_then_initialized_and_open_documents() {
+        let mut session = Session::default();
+        initialized(&mut session);
+        opened(&mut session, "file:///p/b.spec", "# B");
+        opened(&mut session, "file:///p/a.spec", "# A");
+        let (initialize, rest) = session.replay().unwrap();
+        assert_eq!(
+            initialize,
+            json!({"jsonrpc": "2.0", "id": REPLAY_INITIALIZE_ID, "method": "initialize",
+                   "params": {"rootUri": "file:///p"}})
+        );
+        let methods: Vec<_> = rest
+            .iter()
+            .map(|m| {
+                (
+                    m["method"].clone(),
+                    m["params"]["textDocument"]["uri"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                (json!("initialized"), Value::Null),
+                (json!("textDocument/didOpen"), json!("file:///p/a.spec")),
+                (json!("textDocument/didOpen"), json!("file:///p/b.spec")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_document_is_replayed_with_its_latest_text_and_version_and_not_after_it_closed() {
+        let mut session = Session::default();
+        initialized(&mut session);
+        opened(&mut session, "file:///p/a.spec", "# A");
+        opened(&mut session, "file:///p/b.spec", "# B");
+        send(
+            &mut session,
+            json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": "file:///p/a.spec", "version": 7},
+                "contentChanges": [{"text": "# A ✓\n* step"}]}}),
+        );
+        send(
+            &mut session,
+            json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {
+                "textDocument": {"uri": "file:///p/b.spec"}}}),
+        );
+        let (_, rest) = session.replay().unwrap();
+        assert_eq!(rest.len(), 2);
+        assert_eq!(
+            rest[1]["params"]["textDocument"],
+            json!({"uri": "file:///p/a.spec", "languageId": "gauge", "version": 7,
+                   "text": "# A ✓\n* step"})
+        );
+    }
+
+    #[test]
+    fn nothing_is_replayed_before_the_editor_initialized() {
+        assert!(Session::default().replay().is_none());
+    }
+
+    #[test]
+    fn ready_once_the_daemon_answered_initialize_with_a_result() {
+        let mut session = Session::default();
+        send(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}),
+        );
+        assert!(!session.ready);
+        answer(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 0, "error": {"code": 1, "message": "no"}}),
+        );
+        assert!(!session.ready);
+
+        let mut session = Session::default();
+        initialized(&mut session);
+        assert!(session.ready);
+    }
+
+    #[test]
+    fn an_answer_gives_the_request_it_answers_once() {
+        let mut session = Session::default();
+        send(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition", "params": {}}),
+        );
+        let request = answer(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 4, "result": null}),
+        );
+        assert_eq!(request.unwrap().method, "textDocument/definition");
+        assert!(
+            answer(
+                &mut session,
+                json!({"jsonrpc": "2.0", "id": 4, "result": null})
+            )
+            .is_none()
+        );
+        // A request of the daemon's is not an answer.
+        assert!(
+            answer(
+                &mut session,
+                json!({"jsonrpc": "2.0", "id": 4, "method": "client/registerCapability"})
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn requests_left_unanswered_get_errors_oldest_first_and_only_once() {
+        let mut session = Session::default();
+        initialized(&mut session);
+        for (id, method) in [
+            (json!(5), "textDocument/definition"),
+            (json!("x"), "textDocument/completion"),
+            (json!(6), "textDocument/codeAction"),
+        ] {
+            send(
+                &mut session,
+                json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}}),
+            );
+        }
+        answer(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 6, "result": []}),
+        );
+        // An answer from the editor to a request of the daemon's is no request.
+        send(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 1, "result": null}),
+        );
+
+        let errors = session.daemon_stopped();
+        let ids: Vec<_> = errors.iter().map(|e| e["id"].clone()).collect();
+        assert_eq!(ids, [json!(5), json!("x")]);
+        assert_eq!(errors[0]["error"]["code"], json!(SERVER_CANCELLED));
+        assert!(!session.ready);
+        assert!(session.daemon_stopped().is_empty());
+    }
+
+    #[test]
+    fn shutdown_and_exit_mean_the_editor_is_closing() {
+        for message in [
+            json!({"jsonrpc": "2.0", "id": 9, "method": "shutdown"}),
+            json!({"jsonrpc": "2.0", "method": "exit"}),
+        ] {
+            let mut session = Session::default();
+            initialized(&mut session);
+            assert!(!session.closing);
+            send(&mut session, message);
+            assert!(session.closing);
+        }
+    }
+
+    #[test]
+    fn a_message_that_is_not_json_is_passed_over() {
+        let mut session = Session::default();
+        session.note_from_editor(b"{not json");
+        assert!(session.note_from_daemon(b"{not json").is_none());
+        assert!(session.replay().is_none());
+    }
+}
