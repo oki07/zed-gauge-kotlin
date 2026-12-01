@@ -60,5 +60,20 @@
       "${1:SCENARIO_HEADING}",
       "----------------"
     ]
+  },
+  "Specification file": {
+    "prefix": "specfile",
+    "body": [
+      "${1:Specification Heading}",
+      "=====================",
+      "",
+      "This is an executable specification file which follows markdown syntax.",
+      "Every heading in this file denotes a scenario. Every bulleted point denotes a step.",
+      "",
+      "${2:Scenario Heading}",
+      "----------------",
+      "",
+      "* ${3:step}"
+    ]
   }
 }
