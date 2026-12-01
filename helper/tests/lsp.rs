@@ -210,3 +210,27 @@ fn exits_without_starting_the_daemon_when_the_editor_leaves_before_it_asked_anyt
     let args = fs::read_to_string(project.join("args")).unwrap_or_default();
     assert!(!args.contains("daemon"), "{args}");
 }
+
+#[test]
+fn a_gauge_that_only_prints_a_line_and_exits_with_an_error_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("manifest.json"), "{}").unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    // Asked for its version too, it prints the line and exits with 1.
+    fs::write(bin.join("gauge"), "#!/bin/sh\necho boom\nexit 1\n").unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let (messages, _, success) = initialize_and_wait(dir.path(), &[], &path);
+    assert!(!success);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    let shown: serde_json::Value = serde_json::from_str(&messages[0]).unwrap();
+    assert_eq!(shown["method"], "window/showMessage");
+    assert_eq!(shown["params"]["type"], 1);
+    let text = shown["params"]["message"].as_str().unwrap();
+    assert!(
+        text.contains("\nGauge process exited with code 1\n```\nboom\n```\n"),
+        "{text}"
+    );
+    assert!(!text.contains("Gauge version"), "{text}");
+}
