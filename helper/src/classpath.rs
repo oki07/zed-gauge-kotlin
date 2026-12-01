@@ -16,6 +16,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// How many lines of a failed build's output the user is shown.
 const SHOWN_LINES: usize = 12;
 
+/// How the lines start that Maven adds to every failure, on how to see more
+/// of it: they do not say why it failed.
+const MAVEN_ADVICE: [&str; 6] = [
+    "To see the full stack trace",
+    "Re-run Maven using",
+    "For more information about the errors",
+    "[Help ",
+    "After correcting the problems",
+    "mvn <args>",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Maven,
@@ -42,9 +53,9 @@ pub fn tool(project: &Path) -> Option<Tool> {
     }
 }
 
-/// The names of the files a build of `tool` is described in, in the
-/// project's folder or in a module's.
-pub fn build_file_names(tool: Tool) -> &'static [&'static str] {
+/// The files of the project in which a build of `tool` is described, from
+/// the project's folder.
+pub fn build_files(tool: Tool) -> &'static [&'static str] {
     match tool {
         Tool::Maven => &["pom.xml"],
         Tool::Gradle => &[
@@ -53,8 +64,17 @@ pub fn build_file_names(tool: Tool) -> &'static [&'static str] {
             "settings.gradle",
             "settings.gradle.kts",
             "gradle.properties",
-            "libs.versions.toml",
+            "gradle/libs.versions.toml",
         ],
+    }
+}
+
+/// The files of a module in which a build of `tool` is described, from the
+/// module's folder.
+pub fn module_build_files(tool: Tool) -> &'static [&'static str] {
+    match tool {
+        Tool::Maven => &["pom.xml"],
+        Tool::Gradle => &["build.gradle", "build.gradle.kts"],
     }
 }
 
@@ -231,11 +251,15 @@ pub fn entries(printed: &str) -> Vec<PathBuf> {
 /// The lines of a failed build's output the user is shown: the first ones
 /// that say something.
 fn shown(printed: &str) -> Vec<String> {
+    let advice = |line: &str| {
+        let line = line.trim_start_matches("[ERROR]").trim();
+        MAVEN_ADVICE.iter().any(|start| line.starts_with(start))
+    };
     let mut lines: Vec<String> = printed
         .lines()
         .map(str::trim_end)
         .filter(|line| !line.trim().is_empty() && line.trim() != "[ERROR]")
-        .filter(|line| entries(line).is_empty())
+        .filter(|line| entries(line).is_empty() && !advice(line))
         .map(str::to_string)
         .collect();
     if lines.len() > SHOWN_LINES {
@@ -302,7 +326,10 @@ mod tests {
 
     #[test]
     fn a_failure_is_told_with_the_command_and_the_first_lines_it_printed() {
-        let mut printed = String::from("[ERROR] first\n[ERROR] \n\n/a/b.jar\n");
+        let mut printed = String::from(
+            "[ERROR] first\n[ERROR] \n\n/a/b.jar\n[ERROR] Re-run Maven using the -X switch to \
+             enable full debug logging.\n[ERROR] [Help 1] http://cwiki.apache.org/x\n",
+        );
         for i in 0..20 {
             printed.push_str(&format!("[ERROR] line {i}\n"));
         }

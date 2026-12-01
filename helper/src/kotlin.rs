@@ -203,9 +203,7 @@ pub fn steps_of(path: &Path, text: &str) -> Vec<Entry> {
     resolve(&files).entries
 }
 
-/// Whether a folder is passed over when the project's files are looked
-/// for: a hidden one, or, outside a `src` folder, one a build writes.
-pub fn skipped(folder: &str, in_src: bool) -> bool {
+fn skipped(folder: &str, in_src: bool) -> bool {
     folder.starts_with('.') || (!in_src && BUILD_OUTPUTS.contains(&folder))
 }
 

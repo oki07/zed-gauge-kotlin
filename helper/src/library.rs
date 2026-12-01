@@ -342,7 +342,11 @@ fn watch(project: &Path, log: &Log, tell: &dyn Fn(Told), running: &classpath::Ru
             continue;
         };
         told_no_tool = false;
-        let build = build_stamps(project, tool);
+        let build = build_stamps(
+            project,
+            tool,
+            cache.as_ref().map_or(&[], |cache| &cache.classpath),
+        );
         let entries = cache.as_ref().map_or_else(Vec::new, |cache| {
             cache
                 .entries
@@ -473,9 +477,9 @@ fn ask(
     log: &Log,
     running: &classpath::Running,
 ) -> Result<Cache, classpath::Failure> {
-    let build = build_stamps(project, tool);
     let started = Instant::now();
     let (command, classpath) = classpath::read(tool, project, running)?;
+    let build = build_stamps(project, tool, &classpath);
     log.line(&format!(
         "classpath: `{command}` gave {} entries in {} ms",
         classpath.len(),
@@ -563,38 +567,35 @@ fn resolved(path: &Path) -> PathBuf {
     }
 }
 
-/// The build files of the project in `project` and of its modules, each
-/// with its stamp: the project's own whether or not it exists, so that one
-/// made later is seen.
-fn build_stamps(project: &Path, tool: Tool) -> BTreeMap<String, Value> {
-    let names = classpath::build_file_names(tool);
-    let mut files: Vec<PathBuf> = names.iter().map(|name| project.join(name)).collect();
-    find_build_files(project, names, false, &mut files);
+/// The build files of the project in `project`, whether or not they exist
+/// so that one made later is seen, and of the modules whose classes are on
+/// `classpath`, each with its stamp.
+fn build_stamps(project: &Path, tool: Tool, classpath: &[PathBuf]) -> BTreeMap<String, Value> {
+    let mut files: Vec<PathBuf> = classpath::build_files(tool)
+        .iter()
+        .map(|file| project.join(file))
+        .collect();
+    let resolved_project = resolved(project);
+    for entry in classpath {
+        let Ok(inside) = resolved(entry)
+            .strip_prefix(&resolved_project)
+            .map(Path::to_path_buf)
+        else {
+            continue;
+        };
+        for module in inside.ancestors().skip(1) {
+            for file in classpath::module_build_files(tool) {
+                let file = project.join(module).join(file);
+                if file.is_file() && !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        }
+    }
     files
         .into_iter()
         .map(|file| (file.display().to_string(), file_stamp(&file)))
         .collect()
-}
-
-fn find_build_files(folder: &Path, names: &[&str], in_src: bool, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() && !kotlin::skipped(&name, in_src) => {
-                find_build_files(&path, names, in_src || name == "src", files);
-            }
-            Ok(kind)
-                if kind.is_file() && names.contains(&name.as_str()) && !files.contains(&path) =>
-            {
-                files.push(path);
-            }
-            _ => {}
-        }
-    }
 }
 
 fn nanos(time: SystemTime) -> u64 {
@@ -1090,6 +1091,28 @@ mod tests {
             )]
         );
         assert_eq!(stamp(&classes)["classes"], 1);
+    }
+
+    #[test]
+    fn the_build_files_are_the_project_s_and_those_of_its_modules_on_the_classpath() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        for module in ["", "shared", "unused"] {
+            fs::create_dir_all(project.join(module).join("target/classes")).unwrap();
+            fs::write(project.join(module).join("pom.xml"), "<project/>").unwrap();
+        }
+        let classpath = [
+            project.join("shared/target/classes"),
+            project.join("target/test-classes"),
+            dir.path().join("elsewhere/target/classes"),
+        ];
+        let stamps = build_stamps(&project, Tool::Maven, &classpath);
+        let files: Vec<&String> = stamps.keys().collect();
+        let named = |path: &str| project.join(path).display().to_string();
+        assert_eq!(files, [&named("pom.xml"), &named("shared/pom.xml")]);
+        let gradle = build_stamps(&project, Tool::Gradle, &[]);
+        assert_eq!(gradle[&named("build.gradle.kts")], Value::Null);
+        assert!(gradle.contains_key(&named("gradle/libs.versions.toml")));
     }
 
     #[test]
