@@ -3,11 +3,12 @@
 //! Every message is passed on unchanged, byte for byte, and written to the
 //! log with its direction: whole up to [`LOGGED_BYTES`], cut there when it
 //! is longer. An answer of the daemon's is logged with the time the request
-//! waited for it. The one exception is a completion on a line with
+//! waited for it. The exceptions are a completion on a line with
 //! characters outside ASCII, whose columns the editor and Gauge count in
 //! different units ([`columns`]): the daemon gets the request, and the
-//! editor the answer, in its own count. The log shows each as received and
-//! as passed on.
+//! editor the answer, in its own count; and a diagnostic the daemon ends on
+//! line -1, which the editor would refuse with every other diagnostic of
+//! its file ([`ranges`]). The log shows each as received and as passed on.
 //!
 //! When the daemon stops without the editor having asked it to, the helper
 //! answers the requests it left unanswered with an error, starts it again

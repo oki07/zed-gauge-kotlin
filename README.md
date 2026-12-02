@@ -447,9 +447,12 @@ out of git). Each line holds the time in UTC, the helper's process id, and
 an event or a message with its direction: `zed -> gauge` or
 `gauge -> zed`, and `helper -> gauge`, `gauge -> helper` and
 `helper -> zed` for what the helper sends itself or changes: when it
-starts the daemon again, and for a completion on a line with characters
+starts the daemon again; for a completion on a line with characters
 outside ASCII, where Gauge counts a column in bytes and Zed in UTF-16
-code units, so the helper gives each the columns in its own count. A
+code units, so the helper gives each the columns in its own count; and
+for a diagnostic Gauge ends on line -1, which Zed would refuse together
+with the file's other diagnostics, so the helper ends it on the line it
+starts on. A
 message longer than 500 bytes is cut there and ends with its full length, such
 as `... (1116 bytes)`. An answer to one of Zed's requests ends with the
 time the request waited for it, such as `(answered in 3 ms)`.
