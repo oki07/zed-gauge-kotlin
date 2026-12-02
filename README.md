@@ -83,7 +83,8 @@ such as a repository that keeps its Gauge tests in a folder of their own:
   made while Zed is open, in the file's folder or a folder above it,
   makes it part of a Gauge project as soon as it is saved naming the
   language, without restarting Zed. Gauge reads `manifest.json` when its
-  daemon starts, so the daemon of a project starts again when you save a
+  daemon starts, so the daemon of such a project, or of any project below
+  a folder you opened that is not one itself, starts again when you save a
   change to its `manifest.json`, and stops if it names no language any
   more.
 
