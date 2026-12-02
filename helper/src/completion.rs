@@ -12,12 +12,16 @@
 //! whole typed step, as the Gauge plugin for IntelliJ matches: the text
 //! after the `*`, up to the caret, anywhere in a step's text and whatever
 //! the case of its letters, with a value typed in quotes (or a `<name>`)
-//! standing for any parameter. It marks the list incomplete, so that Zed
-//! asks again at the next keystroke instead of filtering the old list. Each
-//! item it keeps:
+//! standing for any parameter. With the caret in the middle of a step, an
+//! item is kept only if its step also holds what follows the caret, further
+//! on: as an item replaces the whole step, taking it then keeps all that is
+//! on the line, words and values. It marks the list incomplete, so that
+//! Zed asks again at the next keystroke instead of filtering the old list.
+//! Each item it keeps:
 //!
-//! - inserts the values already typed in place of their parameters, so
-//!   that only the parameters still to fill are placeholders;
+//! - inserts the values already typed, before the caret and after it, in
+//!   place of their parameters, so that only the parameters still to fill
+//!   are placeholders;
 //! - is filtered by Zed by the step's text with the typed part as it was
 //!   typed, so that Zed's own filter by the word before the caret, which
 //!   minds capitals once that word has one, keeps what the helper kept.
@@ -25,6 +29,13 @@
 //! A step typed in full, one that an item would leave as it is, gets an
 //! empty list, even when a longer step holds it: Enter at the end of it
 //! starts the next step instead of taking the longer one.
+//!
+//! Inside the quotes of a value or the angle brackets of a name, Gauge's
+//! item replaces the text from the opening quote or bracket to the next
+//! closing one after the caret, or to the end of the line when none
+//! follows. Where none follows, the value or name is not closed, as when a
+//! quote or a `<` is typed in front of a word, and what follows the caret
+//! is not part of it: the helper ends the item's edit at the caret.
 //!
 //! An error answer becomes an empty list. Gauge answers one when it cannot
 //! read the typed step ("Unable to parse text entered", for a `{` in it);
@@ -47,11 +58,28 @@
 //! the item's edit in front of it, `Tags:smoke`, as an editor that filters
 //! by the edit's range would show every tag there.
 //!
+//! A tag's item replaces the text from the colon or the comma before the
+//! caret to the next comma after it, or to the end of the line. The helper
+//! ends the edit at the caret instead unless what it would replace after
+//! the caret is the end of the item's text, as Zed's default
+//! `lsp_insert_mode`, `replace_suffix`, does with an edit that offers both:
+//! a tag taken in front of another is put there, and the other stays.
+//!
 //! A list of tags is marked incomplete too, so that Zed asks again at each
 //! keystroke, and a tag typed in full gets an empty list, as a step does:
-//! once the text an item's edit replaces is the text it would put there,
-//! spaces at either end aside, Enter at the end of `Tags: smoke` starts the
-//! next line instead of taking `smoke` again.
+//! once the text an item's edit replaces, up to the caret, is the text it
+//! would put there, spaces at either end aside, Enter at the end of `Tags:
+//! smoke` starts the next line instead of taking `smoke` again.
+//!
+//! Zed filters a list by the word before the caret. Inside a value or a
+//! name, the extension's language configs make every printable ASCII
+//! character part of that word, but a character outside ASCII that is not
+//! a letter or a digit, such as an arrow, still ends it; on a tags line it
+//! ends at any character but a letter, a digit, `_` and `:`. Where the
+//! typed value, name or tag holds one, the helper drops the items that do
+//! not hold all of it, its characters in order and whatever their case, as
+//! Zed's filter matches, and marks the list incomplete: an item that held
+//! only the last word would replace the rest.
 //!
 //! The typed step is read as far as matching needs: a value in quotes, with
 //! `\` keeping a quote in it, or a name in angle brackets. What the step
@@ -112,26 +140,55 @@ pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
         && items
             .iter()
             .all(|item| matches!(item["detail"].as_str(), Some("Step" | "Concept")));
-    let tags = !items.is_empty() && items.iter().all(|item| item["detail"] == "Tag");
-    if tags {
+    let all = |detail: &str| !items.is_empty() && items.iter().all(|item| item["detail"] == detail);
+    if all("Tag") {
         filtered_from_the_word(items, asked);
-        if items
-            .iter()
-            .any(|item| puts_back_its_tag(item, &asked.line))
-        {
+        for item in items.iter_mut() {
+            if !replaces_the_end_of(item, asked) {
+                end_at_the_caret(item, asked);
+            }
+        }
+        narrowed(items, asked, |c| {
+            c.is_alphanumeric() || c == '_' || c == ':'
+        });
+        if items.iter().any(|item| puts_back_its_tag(item, asked)) {
             items.clear();
         }
         list["isIncomplete"] = true.into();
         return true;
+    }
+    let closer = if all("static") {
+        '"'
+    } else if all("dynamic") {
+        '>'
+    } else {
+        ' '
+    };
+    if closer != ' ' {
+        let mut changed = blank;
+        for item in items.iter_mut() {
+            if !closed_by(item, asked, closer) {
+                changed |= end_at_the_caret(item, asked);
+            }
+        }
+        if narrowed(items, asked, |c| {
+            c.is_alphanumeric() || c == '_' || c == ' ' || c.is_ascii_graphic()
+        }) {
+            list["isIncomplete"] = true.into();
+            changed = true;
+        }
+        return changed;
     }
     if !steps {
         return blank;
     }
     let typed = typed_step(&asked.line.text, asked.caret);
     let typed_parts = parts(&typed, Part::typed);
+    let rest = rest_of_step(&asked.line.text, asked.caret, typed.is_empty());
+    let rest_parts = parts(rest, Part::typed);
     let mut typed_in_full = false;
     items.retain_mut(
-        |item| match fit(item, &typed, &typed_parts, &asked.line.text) {
+        |item| match fit(item, &typed, &typed_parts, &rest_parts, &asked.line.text) {
             Fit::Completes => true,
             Fit::TypedInFull => {
                 typed_in_full = true;
@@ -153,6 +210,92 @@ fn typed_step(line: &str, caret: u64) -> String {
     let before = slice(line, 0, caret);
     let after_star = before.trim_start().strip_prefix('*').unwrap_or_default();
     after_star.trim_start().to_string()
+}
+
+/// What follows the column `caret` (in UTF-16 code units) on the step
+/// `line`, without the blanks at its end, which Gauge does not read; and
+/// without those at its start when nothing of the step is typed before the
+/// caret (`nothing_before`), as when the caret is right after the `*`.
+fn rest_of_step(line: &str, caret: u64, nothing_before: bool) -> &str {
+    let rest = slice(line, caret, line.encode_utf16().count() as u64).trim_end();
+    if nothing_before {
+        rest.trim_start()
+    } else {
+        rest
+    }
+}
+
+/// The columns of the line asked about that the edit of `item` replaces,
+/// from its start to its end, in UTF-16 code units; `None` when the edit is
+/// not on that line.
+fn edit_columns(item: &Value, asked: &Asked) -> Option<(u64, u64)> {
+    let range = &item["textEdit"]["range"];
+    let on_the_line =
+        range["start"]["line"] == asked.line.number && range["end"]["line"] == asked.line.number;
+    on_the_line
+        .then(|| range["start"]["character"].as_u64())
+        .flatten()
+        .zip(range["end"]["character"].as_u64())
+}
+
+/// Ends the edit of `item` at the caret when it ends after it. Whether it
+/// did.
+fn end_at_the_caret(item: &mut Value, asked: &Asked) -> bool {
+    let after = edit_columns(item, asked).is_some_and(|(_, end)| end > asked.caret);
+    if after {
+        item["textEdit"]["range"]["end"]["character"] = asked.caret.into();
+    }
+    after
+}
+
+/// Whether the edit of the value or name `item` ends at the caret, or after
+/// it at the character `closer` that closes the value or name the caret is
+/// in.
+fn closed_by(item: &Value, asked: &Asked, closer: char) -> bool {
+    edit_columns(item, asked).is_none_or(|(_, end)| {
+        end <= asked.caret || slice(&asked.line.text, asked.caret, end).ends_with(closer)
+    })
+}
+
+/// Whether the edit of the tag `item` ends at the caret, or takes in after
+/// it only text that ends the item's new text, whatever the case of its
+/// letters: the rest of the tag the caret is in, or Gauge's comma.
+fn replaces_the_end_of(item: &Value, asked: &Asked) -> bool {
+    let new = item["textEdit"]["newText"].as_str().unwrap_or_default();
+    edit_columns(item, asked).is_none_or(|(_, end)| {
+        end <= asked.caret
+            || new
+                .to_lowercase()
+                .ends_with(&slice(&asked.line.text, asked.caret, end).to_lowercase())
+    })
+}
+
+/// Drops from `items`, a list whose edits start where the typed value, name
+/// or tag does, the items whose label does not hold it, when Zed's word
+/// does not take in all of it: when it holds a character that `in_word`
+/// says is not part of that word. Whether it did.
+fn narrowed(items: &mut Vec<Value>, asked: &Asked, in_word: fn(char) -> bool) -> bool {
+    let Some((start, _)) = items.first().and_then(|item| edit_columns(item, asked)) else {
+        return false;
+    };
+    let typed = slice(&asked.line.text, start, asked.caret).trim_start();
+    if typed.chars().all(in_word) {
+        return false;
+    }
+    items.retain(|item| {
+        item["label"]
+            .as_str()
+            .is_some_and(|label| holds_in_order(label, typed))
+    });
+    true
+}
+
+/// Whether `text` holds the characters of `typed` in their order, not
+/// necessarily side by side, whatever the case of its letters: as Zed's
+/// filter matches.
+fn holds_in_order(text: &str, typed: &str) -> bool {
+    let mut chars = text.chars();
+    typed.chars().all(|t| chars.any(|c| same(c, t)))
 }
 
 /// Puts in front of the filter text of each item of `items` whose edit
@@ -179,17 +322,13 @@ fn filtered_from_the_word(items: &mut [Value], asked: &Asked) {
 }
 
 /// Whether the tag item `item` would put back the tag that its edit
-/// replaces on `line`: whether that text is its new text, spaces at either
-/// end aside, as Gauge reads a tags line.
-fn puts_back_its_tag(item: &Value, line: &Line) -> bool {
-    let edit = &item["textEdit"];
-    let range = &edit["range"];
-    let replaced = (range["start"]["line"] == line.number && range["end"]["line"] == line.number)
-        .then(|| range["start"]["character"].as_u64())
-        .flatten()
-        .zip(range["end"]["character"].as_u64())
-        .map(|(start, end)| slice(&line.text, start, end));
-    edit["newText"]
+/// replaces, up to the caret and no further: whether that text is its new
+/// text, spaces at either end aside, as Gauge reads a tags line.
+fn puts_back_its_tag(item: &Value, asked: &Asked) -> bool {
+    let replaced = edit_columns(item, asked)
+        .filter(|&(_, end)| end == asked.caret)
+        .map(|(start, end)| slice(&asked.line.text, start, end));
+    item["textEdit"]["newText"]
         .as_str()
         .zip(replaced)
         .is_some_and(|(new, replaced)| new.trim() == replaced.trim())
@@ -285,18 +424,19 @@ fn same(a: char, b: char) -> bool {
     a == b || a.to_lowercase().eq(b.to_lowercase())
 }
 
-/// Where the typed step `typed` is in the step `listed`: the range of its
-/// parts there, and for each of its parameters the value typed for it, if
-/// any.
+/// Where the typed step `typed` is first in the step `listed`, from its
+/// part `from` on: the range of its parts there, and for each of the
+/// listed step's parameters the value typed for it, if any.
 fn find<'a>(
     typed: &[Part<'a>],
     listed: &[Part<'_>],
+    from: usize,
 ) -> Option<(usize, usize, Vec<Option<&'a str>>)> {
     let parameters = listed
         .iter()
         .filter(|part| matches!(part, Part::Parameter(_)))
         .count();
-    'start: for start in 0..=listed.len().checked_sub(typed.len())? {
+    'start: for start in from..=listed.len().checked_sub(typed.len())? {
         let mut values = vec![None; parameters];
         let mut parameter = listed[..start]
             .iter()
@@ -328,15 +468,30 @@ enum Fit {
 }
 
 /// How the step item `item` fits the typed step `typed` (in `typed_parts`)
-/// on `line`; with the item made as it is to be kept when it completes it.
-fn fit(item: &mut Value, typed: &str, typed_parts: &[Part<'_>], line: &str) -> Fit {
+/// and what follows the caret on `line` (`rest`, in parts); with the item
+/// made as it is to be kept when it completes it.
+fn fit(
+    item: &mut Value,
+    typed: &str,
+    typed_parts: &[Part<'_>],
+    rest: &[Part<'_>],
+    line: &str,
+) -> Fit {
     let Some(label) = item["label"].as_str().map(str::to_string) else {
         return Fit::Elsewhere;
     };
     let listed = parts(&label, Part::listed);
-    let Some((start, end, values)) = find(typed_parts, &listed) else {
+    let Some((start, end, mut values)) = find(typed_parts, &listed, 0) else {
         return Fit::Elsewhere;
     };
+    if !rest.is_empty() {
+        let Some((_, _, after)) = find(rest, &listed, end) else {
+            return Fit::Elsewhere;
+        };
+        for (value, after) in values.iter_mut().zip(after) {
+            *value = value.or(after);
+        }
+    }
     let text_of = |parts: &[Part<'_>]| parts.iter().map(|part| part.text()).collect::<String>();
     item["filterText"] = format!(
         "{}{typed}{}",
@@ -480,6 +635,25 @@ mod tests {
         answer
     }
 
+    /// `text` with the caret where its `|` is, and the `|` taken out.
+    fn at(text: &str) -> Asked {
+        let caret = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        Asked {
+            caret: text[..caret].encode_utf16().count() as u64,
+            ..line(&text)
+        }
+    }
+
+    /// The steps the helper lists on the step `text` with the caret at its
+    /// `|`, each replacing the step to the end of the line, as Gauge's do.
+    fn answered_at(text: &str) -> Value {
+        let asked = at(text);
+        let mut answer = listed(asked.line.text.encode_utf16().count() as u64);
+        assert!(super::answer(&mut answer, &asked));
+        answer
+    }
+
     fn labels(answer: &Value) -> Vec<&str> {
         answer["result"]["items"]
             .as_array()
@@ -611,17 +785,54 @@ mod tests {
         // A different case is a change.
         let answer = answered("* a step at top level");
         assert_eq!(labels(&answer), ["A step at top level"]);
-        // So is a step that goes on after the caret.
-        let asked = Asked {
-            line: Line {
-                number: 4,
-                text: "* A step at top level, and more".to_string(),
-            },
-            caret: 21,
-        };
-        let mut answer = listed(31);
-        super::answer(&mut answer, &asked);
-        assert_eq!(labels(&answer), ["A step at top level"]);
+        // With the caret in the middle of the step, the whole line counts.
+        let answer = answered_at("* The wo|rd \"gauge\" has \"5\" vowels.");
+        assert_eq!(labels(&answer), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn in_the_middle_of_a_step_the_list_holds_the_steps_that_also_hold_what_follows() {
+        // Taking the step keeps the words and the values after the caret.
+        let answer = answered_at("* The wo| \"gauge\" has \"3\" vowels.");
+        assert_eq!(labels(&answer), ["The word <word> has <count> vowels."]);
+        let item = the(&answer, "The word <word> has <count> vowels.");
+        assert_eq!(
+            item["textEdit"]["newText"],
+            "The word \"gauge\" has \"3\" vowels."
+        );
+        // Values before the caret and after it.
+        let answer = answered_at("* The word \"gauge\" ha| \"3\"");
+        let item = the(&answer, "The word <word> has <count> vowels.");
+        assert_eq!(
+            item["textEdit"]["newText"],
+            "The word \"gauge\" has \"3\" vowels."
+        );
+        // What follows the caret is held further on, whatever its case,
+        // after blanks at the line's end are left out.
+        let answer = answered_at("* the| VOWELS.  ");
+        assert_eq!(labels(&answer), ["The word <word> has <count> vowels."]);
+        // Nothing typed before the caret: what follows it alone.
+        let answer = answered_at("* |vowels of");
+        assert_eq!(labels(&answer), ["Count the vowels of <word> as <count>"]);
+        // A step that does not hold what follows the caret is not listed,
+        // so that taking one never drops it.
+        for text in [
+            "* A step at top| level, and more",
+            "* The wo|rd \"gauge\" has \"3\" vowels, and more",
+            "* Vowels| \"aeiou\" in English",
+            "* Pay| sooner",
+        ] {
+            assert_eq!(labels(&answered_at(text)), Vec::<&str>::new(), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_follows_the_caret_is_read_to_the_end_of_the_line() {
+        assert_eq!(rest_of_step("* a b  ", 3, false), " b");
+        assert_eq!(rest_of_step("*  a b", 1, true), "a b");
+        assert_eq!(rest_of_step("* a", 3, false), "");
+        // Columns count UTF-16 code units: the emoji is two.
+        assert_eq!(rest_of_step("* \u{1f4da} box", 4, false), " box");
     }
 
     #[test]
@@ -672,7 +883,7 @@ mod tests {
 
     #[test]
     fn an_empty_value_is_dropped_and_the_others_are_left_as_they_are() {
-        let asked = line("* The word \"");
+        let asked = at("* The word \"|\"");
         let mut answer = json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
                                 "items": [value("gauge"), value(""), value("snap")]}});
         assert!(super::answer(&mut answer, &asked));
@@ -703,7 +914,7 @@ mod tests {
 
     #[test]
     fn names_are_left_as_they_are_but_an_empty_one() {
-        let asked = line("* The word <");
+        let asked = at("* The word <|>");
         let names = json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
                            "items": [name("first name"), name("count")]}});
         let mut answer = names.clone();
@@ -810,9 +1021,6 @@ mod tests {
             tags("Tags: smoke, slow", 12),
             tags("Tags: smoke,slow", 12),
             tags("  Tags:  vowels  ", 7),
-            // The caret after `smoke` in `Tags: smoke, slow`: Gauge's edit
-            // takes in the comma after it and puts one back.
-            tags_at("Tags: smoke, slow", 11, 5, 12, ","),
         ] {
             let text = asked.line.text.clone();
             assert!(super::answer(&mut answer, &asked), "{text}");
@@ -826,12 +1034,255 @@ mod tests {
             tags("Tags: smok", 5),
             tags("Tags: smoke, sl", 12),
             tags_at("Tags: smo, slow", 9, 5, 10, ","),
+            // A tag typed in full before a comma: Gauge's edit takes in the
+            // comma after the caret and puts one back, so it does not end
+            // at the caret, and the list stays, as anywhere in an existing
+            // tags line. Enter puts the caret after the comma.
+            tags_at("Tags: smoke, slow", 11, 5, 12, ","),
         ] {
             let text = asked.line.text.clone();
             let expected = incomplete(answer.clone(), "");
             assert!(super::answer(&mut answer, &asked), "{text}");
             assert_eq!(answer, expected, "{text}");
         }
+    }
+
+    /// Where the edit of each item of `answer` starts and ends, by label.
+    fn edits(answer: &Value) -> Vec<(&str, u64, u64)> {
+        answer["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let range = &item["textEdit"]["range"];
+                (
+                    item["label"].as_str().unwrap(),
+                    range["start"]["character"].as_u64().unwrap(),
+                    range["end"]["character"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tag_taken_in_front_of_another_is_put_at_the_caret() {
+        for (text, caret, start, end, suffix, edited) in [
+            // In front of the last tag: Gauge's edit runs to the end of
+            // the line. Only the tag that is already there keeps it.
+            (
+                "Tags: smoke, vowels",
+                13,
+                12,
+                19,
+                "",
+                [("smoke", 12, 13), ("vowels", 12, 19), ("slow", 12, 13)],
+            ),
+            (
+                "Tags: smoke, vowels",
+                12,
+                12,
+                19,
+                "",
+                [("smoke", 12, 12), ("vowels", 12, 19), ("slow", 12, 12)],
+            ),
+            // In front of a tag with a comma after it: Gauge's edit takes
+            // in the comma, and its item puts one back.
+            (
+                "Tags: smoke, vowels",
+                5,
+                5,
+                12,
+                ",",
+                [("smoke", 5, 12), ("vowels", 5, 5), ("slow", 5, 5)],
+            ),
+            // In the middle of a tag, the rest of it.
+            (
+                "Tags: smo|ke, slow",
+                9,
+                5,
+                12,
+                ",",
+                [("smoke", 5, 12), ("vowels", 5, 9), ("slow", 5, 9)],
+            ),
+            (
+                "Tags: SMO|KE",
+                9,
+                5,
+                11,
+                "",
+                [("smoke", 5, 11), ("vowels", 5, 9), ("slow", 5, 9)],
+            ),
+            // Typed up to a comma: only Gauge's comma follows.
+            (
+                "Tags: smoke, sl, vowels",
+                15,
+                12,
+                16,
+                ",",
+                [("smoke", 12, 16), ("vowels", 12, 16), ("slow", 12, 16)],
+            ),
+            // Columns count UTF-16 code units: the emoji is two.
+            (
+                "Tags: \u{1f4da}, vowels",
+                10,
+                9,
+                16,
+                "",
+                [("smoke", 9, 10), ("vowels", 9, 16), ("slow", 9, 10)],
+            ),
+        ] {
+            let text = text.replacen('|', "", 1);
+            let (mut answer, asked) = tags_at(&text, caret, start, end, suffix);
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(edits(&answer), edited, "{text}");
+            assert_eq!(answer["result"]["isIncomplete"], true, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_tag_with_a_character_that_ends_zeds_word_narrows_the_list() {
+        let (mut answer, asked) = tags("Tags: smoke-t", 5);
+        let mut more = answer["result"]["items"][0].clone();
+        more["label"] = "smoke-test".into();
+        answer["result"]["items"].as_array_mut().unwrap().push(more);
+        assert!(super::answer(&mut answer, &asked));
+        assert_eq!(labels(&answer), ["smoke-test"]);
+        assert_eq!(answer["result"]["isIncomplete"], true);
+    }
+
+    /// The values or names Gauge lists, with the labels `labels`, on the
+    /// step `text` with the caret at its `|`, inside the value or name the
+    /// caret is in, as Gauge finds them: each replaces the text from the
+    /// last quote or `<` before the caret, whichever is later, to the end
+    /// of the next closing quote or `>` after the caret, or to the end of
+    /// the line, with its label and that closing character.
+    fn parameters_at(text: &str, labels: &[&str]) -> (Value, Asked) {
+        let asked = at(text);
+        let line = asked.line.text.as_str();
+        let units = |text: &str| text.encode_utf16().count() as u64;
+        let before = slice(line, 0, asked.caret);
+        let (open, closer, detail) = match (before.rfind('"'), before.rfind('<')) {
+            (Some(quote), bracket) if bracket.is_none_or(|bracket| quote > bracket) => {
+                (quote, '"', "static")
+            }
+            (_, Some(bracket)) => (bracket, '>', "dynamic"),
+            _ => panic!("no value or name at the caret of {text}"),
+        };
+        let after = &line[before.len()..];
+        let start = units(&before[..open]) + 1;
+        let end = after
+            .find(closer)
+            .map_or(units(line), |at| asked.caret + units(&after[..at]) + 1);
+        let item = |label: &str| {
+            json!({"label": label, "kind": 6, "detail": detail,
+                   "filterText": format!("{label}{closer}"), "insertTextFormat": 1,
+                   "textEdit": {"range": {"start": {"line": 4, "character": start},
+                                          "end": {"line": 4, "character": end}},
+                                "newText": format!("{label}{closer}")}})
+        };
+        let items: Vec<Value> = labels.iter().map(|label| item(label)).collect();
+        let answer = json!({"jsonrpc": "2.0", "id": 7,
+                            "result": {"isIncomplete": false, "items": items}});
+        (answer, asked)
+    }
+
+    #[test]
+    fn a_closed_value_or_name_is_replaced_whole() {
+        for text in [
+            "* The word \"|gauge\" has \"3\" vowels.",
+            "* The word \"ga|uge\" has \"3\" vowels.",
+            "* The word \"gauge|\" has \"3\" vowels.",
+            "* Go to \"/baskets/$|{basket}\" now",
+            "* The name <|first name> has \"3\" letters",
+            "* The name <fir|st name>",
+            // Gauge reads the quote of the next value as the closing one.
+            "* The word \"|gauge has \"3\" vowels.",
+        ] {
+            let (mut answer, asked) = parameters_at(text, &["gauge", "snap", "first name"]);
+            let given = answer.clone();
+            assert!(!super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(answer, given, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unclosed_value_or_name_is_replaced_up_to_the_caret() {
+        for (text, start, caret) in [
+            ("* The word \"gauge\" has \"3\" <|letters.", 28, 28),
+            ("* The word \"gauge\" has \"3\" <le|tters.", 28, 30),
+            ("* Write \"|on the label", 9, 9),
+            ("* Write \"ha|ndle on the label", 9, 11),
+            // Columns count UTF-16 code units: the emoji is two.
+            ("* \u{1f4da} <b|ox", 6, 7),
+        ] {
+            let (mut answer, asked) = parameters_at(text, &["gauge", "snap", "box"]);
+            let mut expected = answer.clone();
+            for item in expected["result"]["items"].as_array_mut().unwrap() {
+                item["textEdit"]["range"]["end"]["character"] = caret.into();
+            }
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(answer, expected, "{text}");
+            assert_eq!(edits(&answer)[0].1, start, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_value_or_name_with_a_character_that_ends_zeds_word_narrows_the_list() {
+        // Every printable ASCII character is part of Zed's word inside a
+        // value or a name: Gauge's list is left to Zed's filter.
+        for text in [
+            "* Go to \"/baskets/$|\"",
+            "* Mail \"a.b-c@example.test {x} [y] ~|\"",
+            "* Write \"handle w|",
+            "* The name <e-mail (wo|rk)>",
+        ] {
+            let (mut answer, asked) = parameters_at(text, &["/baskets", "/books", "e-mail"]);
+            let given = answer.clone();
+            assert!(!super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(answer, given, "{text}");
+        }
+        // An arrow, an emoji, an ideographic space or an ideographic full
+        // stop ends it: the items that do not hold the whole typed value,
+        // its characters in order and whatever their case, are dropped.
+        for (text, kept) in [
+            (
+                "* Write \"left \u{2192} u|\" on the label",
+                ["left \u{2192} up", "LEFT \u{2192} UNDER"].as_slice(),
+            ),
+            ("* Write \"\u{1f4da}b|\"", ["\u{1f4da} box"].as_slice()),
+            ("* Write \"a\u{3000}b|\"", ["a\u{3000}b"].as_slice()),
+            ("* Write \"\u{3002}x|", [].as_slice()),
+            (
+                "* The name <first\u{2014}n|>",
+                ["first\u{2014}name"].as_slice(),
+            ),
+        ] {
+            let (mut answer, asked) = parameters_at(
+                text,
+                &[
+                    "this way \u{2192} up",
+                    "left \u{2192} up",
+                    "LEFT \u{2192} UNDER",
+                    "up",
+                    "\u{1f4da} box",
+                    "a\u{3000}b",
+                    "first\u{2014}name",
+                    "name",
+                ],
+            );
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(labels(&answer), kept, "{text}");
+            assert_eq!(answer["result"]["isIncomplete"], true, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_characters_of_a_typed_value_are_held_in_order_whatever_their_case() {
+        assert!(holds_in_order("/baskets/${basket}", "/b$"));
+        assert!(holds_in_order("LEFT \u{2192} UNDER", "left \u{2192} u"));
+        assert!(!holds_in_order("/baskets", "/baskets/$"));
+        assert!(!holds_in_order("ab", "ba"));
+        assert!(holds_in_order("anything", ""));
     }
 
     #[test]

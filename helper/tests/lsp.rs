@@ -697,9 +697,15 @@ fn a_step_completion_is_narrowed_to_the_whole_typed_step_and_an_error_to_an_empt
         ["Vowels in English language are <aeiou>."]
     );
     assert_eq!(narrowed["result"]["isIncomplete"], true);
+    // With the caret after `vowels`, the steps that hold it and, further
+    // on, what follows the caret: ` in`.
     send(completion(2, 4, 8));
-    let all = answer(2);
-    assert_eq!(labels(&all).len(), 3, "{all}");
+    let around = answer(2);
+    assert_eq!(
+        labels(&around),
+        ["Vowels in English language are <aeiou>."],
+        "{around}"
+    );
 
     let typed = "* The word \"gauge\" h";
     send(
