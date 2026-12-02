@@ -24,5 +24,24 @@
     "cwd": "$ZED_DIRNAME",
     "save": "all",
     "tags": ["gauge-scenario"]
+  },
+  {
+    // The task list. Gauge runs every specification in the folder of the
+    // open file and in the folders below it. The label names no folder, so
+    // that the entry Zed keeps first in the list after a run takes the
+    // folder of the file open then.
+    "label": "Gauge: run directory of this file",
+    "command": "gauge-kotlin-helper run \"$ZED_DIRNAME\"",
+    "cwd": "$ZED_DIRNAME",
+    "save": "all"
+  },
+  {
+    // The task list. Given no specification, Gauge runs the folders that
+    // `gauge_specs_dir` names in the project's env/default, `specs` when
+    // it names none.
+    "label": "Gauge: run all specifications",
+    "command": "gauge-kotlin-helper run",
+    "cwd": "$ZED_DIRNAME",
+    "save": "all"
   }
 ]

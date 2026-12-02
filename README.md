@@ -501,8 +501,21 @@ are in the task list (`task: spawn`) while a specification is open:
 "Gauge: run" and the file's path runs the specification, and "Gauge: run
 scenario at cursor" runs `gauge run <file>:<line>` with the caret's line,
 from which Gauge runs the scenario that holds that line, or no scenario
-when none does. Zed saves every edited file first, so the run reads what
-the editor shows, and runs it as a task in its terminal.
+when none does. Two more entries there run more than one specification:
+
+- "Gauge: run directory of this file" runs `gauge run <folder>` with the
+  file's folder, in which Gauge runs every specification in that folder
+  and in the folders below it.
+- "Gauge: run all specifications" runs `gauge run` with no specification,
+  in which Gauge runs the folders that `gauge_specs_dir` names in the
+  project's `env/default/default.properties` (separated by commas), or
+  `specs` when it names none.
+
+Zed gives a task only the open file, not the files marked in the project
+panel, so several files marked there cannot be run together.
+
+Zed saves every edited file first, so the run reads what the editor
+shows, and runs it as a task in its terminal.
 
 Gauge's Java runner compiles only Java sources and does not see the
 classes your build tool compiles, so a plain `gauge run` skips every
