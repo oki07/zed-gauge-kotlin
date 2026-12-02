@@ -228,8 +228,9 @@ that also hold what follows the caret, further on, so taking one keeps
 all that is on the line, the values after the caret included: with the
 caret in front of `word` in `* Remember word "gauge"`, typing `t` lists
 the step Remember the word, and Enter gives `* Remember the word
-"gauge"`. While what follows the caret is in no step, as in the middle
-of a typo fix, the list stays closed.
+"gauge"`. While what follows the caret is in no step, or the step is
+already whole, as after a typo fix, the list stays closed and Enter
+breaks the line at the caret.
 
 A step that is not in the list stays as you typed it: once what you
 typed is in no step, the list is closed, and Enter starts the next step.
