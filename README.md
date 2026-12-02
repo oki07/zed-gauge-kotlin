@@ -143,6 +143,15 @@ Go to definition on a step opens its Kotlin function. Put the caret on
 the step's line: in the rows of a table under the step, as on any other
 line that is not a step, it does nothing.
 
+On a step that uses a concept, in a specification or in another
+concept, go to definition opens the concept's file with its heading
+selected. When a concept and a Kotlin function have the same step text,
+it opens the concept, which is what Gauge runs. Gauge finds concepts in
+the saved concept files: save a concept file after adding a concept or
+lines above one, or go to definition shows that the step has no
+implementation, or selects the line where the heading was when the file
+was last saved.
+
 A step that has neither an implementation nor a concept is underlined as
 an error, in specifications and in concepts; its diagnostic carries a
 Kotlin function to start from. The underline covers the step's line, not
