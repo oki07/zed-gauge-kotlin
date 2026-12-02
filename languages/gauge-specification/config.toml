@@ -18,3 +18,11 @@ brackets = [
     { start = "\"", end = "\"", close = true, newline = false, not_in = ["comment", "text", "string", "parameter"] },
     { start = "<", end = ">", close = true, newline = false, not_in = ["comment", "text", "parameter"] },
 ]
+
+# Inside the quotes of a step's value (the scope overrides.scm names
+# string), a space also counts as part of the word, as in the strings of
+# Zed's JSON: the values Gauge offers there are filtered by all that was
+# typed after the opening quote, and the list stays open across a space.
+# This replaces the characters above, so the colon is named again.
+[overrides.string]
+completion_query_characters = [":", " "]
