@@ -56,5 +56,16 @@
     "command": "gauge-kotlin-helper run --parallel",
     "cwd": "$ZED_DIRNAME",
     "save": "all"
+  },
+  {
+    // The task list. Gauge runs again what failed in the project's last
+    // run, with that run's options; it keeps both in the project's
+    // `.gauge/failures.json` and takes no other argument with `--failed`.
+    // Typing another entry's whole label does not match this one, which
+    // Zed lists first once it has run.
+    "label": "Gauge: rerun failed",
+    "command": "gauge-kotlin-helper run --failed",
+    "cwd": "$ZED_DIRNAME",
+    "save": "all"
   }
 ]
