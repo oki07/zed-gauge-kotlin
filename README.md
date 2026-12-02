@@ -537,8 +537,9 @@ shows, and runs it as a task in its terminal.
 
 The terminal shows Gauge's output as Gauge prints it, in its colours:
 the specification's heading, each scenario's heading with a ✔ or ✘ for
-each of its steps, and under a step that failed, the step (`Failed
-Step:`), its file and line (`Specification: specs/login.spec:12`), the
+each step it ran (in a concept, for each step inside the concept), and
+under a step that failed, the step (`Failed Step:`), the specification
+and the step's line in it (`Specification: specs/login.spec:12`), the
 error (`Error Message:`) and the stack trace. When a scenario failed,
 Zed then adds the line
 ``Task `Gauge: run …` finished with exit code: 1``
@@ -547,6 +548,30 @@ the output, such as `specs/login.spec:12` or, in the stack trace,
 `LoginSteps.kt:23`, to open that file at that line. A stack trace names
 only the file, so with two files of that name in the folder open in Zed,
 Zed opens the first it finds.
+
+When the step that failed is inside a concept, `Failed Step:` is that
+step as the concept file writes it, such as
+`The word <word> has <count> vowels.`, and `Specification:` names the
+specification with no line: Gauge prints none for a step inside a
+concept. The scenario's heading above it, and the Kotlin file and line
+in the stack trace, say where it failed.
+
+Zed has no view for test results and an extension cannot add one, so a
+run's results are not shown as a tree of specifications and scenarios
+with their times: the terminal's output is the result. It lists the
+specifications and scenarios in the order they ran, a scenario of a
+specification with a data table once for each row, under that row, and
+ends with how many specifications and scenarios were executed, passed,
+failed and skipped, and the time the whole run took
+(`Total time taken:`). A hook that failed prints only its error and
+stack trace where it ran, such as under the scenario's heading for a
+`@BeforeScenario` function, with no ✘ and no `Failed Step:` or
+`Specification:` line; the stack trace names the hook's file and line.
+When the project's `manifest.json` lists `html-report` among its
+`Plugins`, Gauge also writes an HTML report and prints its path before
+the counts (`Successfully generated html-report to => …`); the report
+gives the time of each specification and scenario and names a hook that
+failed (`Before Scenario Failed:`).
 
 For another number of streams, select the parallel entry in the task
 list and press `tab`: its command takes the place of the search text.
