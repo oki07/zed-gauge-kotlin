@@ -228,6 +228,32 @@ JAR when the library is built again: run `mvn dependency:sources` again
 for the new step's source. Renaming a library step stops
 with an error that says so, and nothing is changed.
 
+## Files with errors
+
+Gauge checks every specification and concept when the project opens, and
+again when one changes, in Zed or on disk, so a file does not have to be
+open to be marked. Zed's project panel puts a red cross on the icon of a
+file with an error, a yellow triangle on that of a file with only
+warnings (such as a Kotlin file with a step text that cannot be read),
+and on a folder a dot in the colour of the worst file inside it. Zed's
+`project_panel.show_diagnostics` setting chooses which files are
+marked: `"all"` (the default), `"errors"` or `"off"`.
+
+Tabs are marked the same way once both of these are set in Zed's
+`settings.json`; the mark is drawn on the tab's file icon, which Zed
+hides by default:
+
+```json
+{
+  "tabs": {
+    "file_icons": true,
+    "show_diagnostics": "all"
+  }
+}
+```
+
+With `"show_diagnostics": "errors"`, a tab is marked only for errors.
+
 ## Where Gauge's tools are found
 
 When Zed opens a project, it starts your login shell in the project
