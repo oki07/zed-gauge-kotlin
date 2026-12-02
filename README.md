@@ -347,6 +347,61 @@ hides by default:
 
 With `"show_diagnostics": "errors"`, a tab is marked only for errors.
 
+## Formatting
+
+`editor: format` (`cmd-shift-i`) in a specification or concept formats it
+as `gauge format` does: Gauge's own formatter, run by its language server
+on the text in the editor, unsaved changes included. It aligns and
+indents tables, writes headings underlined with `===` or `---` as `#`
+and `##`, starts each step at the beginning of its line, writes `Tags:`
+as `tags:`, puts a blank line between a step and its table, and removes
+blanks at line ends. The result is an unsaved change like any edit: save
+to write it, or `editor: undo` to take it back. Gauge aligns a table by
+counting characters, so a row with an emoji or another wide character
+looks a column off in Zed.
+
+Gauge does not format a file it cannot parse. The file is left as it
+is, and Zed shows Gauge's message at the bottom right for five seconds
+([The Gauge executable](#the-gauge-executable) says how to keep it
+open), for example:
+
+> failed to format /path/to/specs/example.spec. Fix all the problems first
+
+The underlined lines say what to fix.
+
+Saving does not format: Zed's `format_on_save` is off unless you turn it
+on. A save does to a specification or concept what Zed does to any file
+(the settings `remove_trailing_whitespace_on_save` and
+`ensure_final_newline_on_save`): it removes blanks at line ends, the
+caret's line included, so a save right after Enter has started a step
+leaves the `*` without the blank after it; and it removes blank lines at
+the end of the file, leaving one line break. Zed does the same before
+`editor: format`, also on a file that Gauge does not format, so a file
+that ends in blank lines comes out with none, where `gauge format` keeps
+one. To have Zed change nothing but what Gauge formats, turn both off for
+Gauge's files in Zed's `settings.json`:
+
+```json
+{
+  "languages": {
+    "Gauge Specification": {
+      "remove_trailing_whitespace_on_save": false,
+      "ensure_final_newline_on_save": false
+    },
+    "Gauge Concept": {
+      "remove_trailing_whitespace_on_save": false,
+      "ensure_final_newline_on_save": false
+    }
+  }
+}
+```
+
+To format on every save, set `"format_on_save": "on"` in the same two
+places. A file that Gauge cannot parse is then saved unformatted, and
+Gauge's message is shown at each save. If you have turned
+`format_on_save` on for every language, set it to `"off"` in those two
+places to format Gauge's files only when you ask.
+
 ## Where Gauge's tools are found
 
 When Zed opens a project, it starts your login shell in the project
