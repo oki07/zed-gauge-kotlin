@@ -43,5 +43,15 @@
     "command": "gauge-kotlin-helper run",
     "cwd": "$ZED_DIRNAME",
     "save": "all"
+  },
+  {
+    // The task list. The same specifications in parallel streams, as many
+    // as Gauge chooses: one per processor core, no more than there are
+    // specifications. `tab` on the entry puts the command in the list's
+    // field, where `-n <streams>` added and `alt-enter` run another number.
+    "label": "Gauge: run all specifications in parallel",
+    "command": "gauge-kotlin-helper run --parallel",
+    "cwd": "$ZED_DIRNAME",
+    "save": "all"
   }
 ]

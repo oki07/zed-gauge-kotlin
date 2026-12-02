@@ -501,7 +501,7 @@ are in the task list (`task: spawn`) while a specification is open:
 "Gauge: run" and the file's path runs the specification, and "Gauge: run
 scenario at cursor" runs `gauge run <file>:<line>` with the caret's line,
 from which Gauge runs the scenario that holds that line, or no scenario
-when none does. Two more entries there run more than one specification:
+when none does. Three more entries there run more than one specification:
 
 - "Gauge: run directory of this file" runs `gauge run <folder>` with the
   file's folder: Gauge runs every specification in that folder and in the
@@ -510,6 +510,20 @@ when none does. Two more entries there run more than one specification:
   Gauge runs the folders that `gauge_specs_dir` names in the project's
   `env/default/default.properties` (separated by commas), or `specs` when
   it names none.
+- "Gauge: run all specifications in parallel" runs `gauge run
+  --parallel`: the same specifications in several streams at once, one
+  for each processor core of the computer, or one for each specification
+  when they are fewer. Each stream is a runner of its own that takes the
+  next specification when it is done with one, and each line of the
+  output starts with the stream that wrote it, such as `[runner:  2]`.
+
+For another number of streams, select the parallel entry in the task
+list and press `tab`: its command takes the place of the search text.
+Add `-n` and the number, as in `gauge-kotlin-helper run --parallel -n 2`,
+and press `alt-enter` ("Spawn Oneshot"; `enter` does nothing there). Zed
+runs such a command in the folder open in Zed and without saving edited
+files first, and lists it first in the task list afterwards. A task of
+your own keeps the number ([Running with options](#running-with-options)).
 
 Zed gives a task only the open file, not the files marked in the project
 panel, so several files marked there cannot be run together.
@@ -585,7 +599,7 @@ every option):
 - `--table-rows <rows>`: only these rows of a specification's data
   table, such as `2`, `1-3` or `1,3`.
 - `--parallel -n <number>`: the specifications in that many streams at
-  once.
+  once, or in one for each specification when they are fewer.
 - After the options, the specifications or folders to run, as paths
   from the Gauge project's folder (`specs/login.spec`, or
   `specs/login.spec:12` for the scenario on that line), or the open file:
