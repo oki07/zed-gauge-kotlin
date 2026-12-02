@@ -357,8 +357,9 @@ and `##`, starts each step at the beginning of its line, writes `Tags:`
 as `tags:`, puts a blank line between a step and its table, and removes
 blanks at line ends. The result is an unsaved change like any edit: save
 to write it, or `editor: undo` to take it back. Gauge aligns a table by
-counting characters, so a row with an emoji or another wide character
-looks a column off in Zed.
+counting characters, not by how wide they are drawn, so a table that
+holds emoji or other wide characters, such as Chinese or Japanese, does
+not line up in Zed.
 
 Gauge does not format a file it cannot parse. The file is left as it
 is, and Zed shows Gauge's message at the bottom right for five seconds
@@ -369,8 +370,9 @@ open), for example:
 
 The underlined lines say what to fix.
 
-Saving does not format: Zed's `format_on_save` is off unless you turn it
-on. A save does to a specification or concept what Zed does to any file
+Saving does not format unless Zed's `format_on_save` is on for these
+files, and Zed (1.30) has it off unless you turn it on. A save does to a
+specification or concept what Zed does to any file
 (the settings `remove_trailing_whitespace_on_save` and
 `ensure_final_newline_on_save`): it removes blanks at line ends, the
 caret's line included, so a save right after Enter has started a step
