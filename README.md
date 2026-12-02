@@ -786,6 +786,11 @@ and a dark one for example, an entry of its own.
   no fold arrows until you edit it. Typing a character and deleting it is
   enough.
 
+- In a value or a parameter name that is not closed and runs to the end
+  of the line, the list is narrowed by the last word before the caret
+  only, so a value or name taken there replaces what was typed before
+  that word too. Zed closes a quote or `<` typed at the end of a line, so
+  this is seen when the closing one was deleted.
 - When the runner that the helper gives Gauge is killed, Gauge does not
   start it again, and steps are no longer found until you run `editor:
   restart language server`.
