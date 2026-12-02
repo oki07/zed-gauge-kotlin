@@ -6,9 +6,12 @@
 //! waited for it. The exceptions are a completion on a line with
 //! characters outside ASCII, whose columns the editor and Gauge count in
 //! different units ([`columns`]): the daemon gets the request, and the
-//! editor the answer, in its own count; and a diagnostic the daemon ends on
-//! line -1, which the editor would refuse with every other diagnostic of
-//! its file ([`ranges`]). The log shows each as received and as passed on.
+//! editor the answer, in its own count; a completion answer that Zed is to
+//! be given as it is to show it: a step's list narrowed, an error as an
+//! empty list, a value with an empty label left out ([`completion`]); and a
+//! diagnostic the daemon ends on line -1, which the editor would refuse
+//! with every other diagnostic of its file ([`ranges`]). The log shows each
+//! as received and as passed on.
 //!
 //! When the daemon stops without the editor having asked it to, the helper
 //! answers the requests it left unanswered with an error, starts it again

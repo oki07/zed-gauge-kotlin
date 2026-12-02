@@ -508,6 +508,8 @@ an event or a message with its direction: `zed -> gauge` or
 starts the daemon again; for a completion in a step, which it narrows to
 the steps that hold what you typed ([above](#completing-a-step)), and
 for an error answer to a completion, which it gives Zed as an empty list;
+for a list of a parameter's values that holds an empty one, which it
+leaves out ([above](#completing-a-value));
 for a completion on a line with characters
 outside ASCII, where Gauge counts a column in bytes and Zed in UTF-16
 code units, so the helper gives each the columns in its own count; and

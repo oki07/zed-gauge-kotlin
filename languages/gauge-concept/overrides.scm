@@ -21,7 +21,8 @@
 
 ; In a step's closed static parameter a quote is text, and an angle bracket
 ; still pairs for a value such as "<b>". An unclosed one is no scope, so
-; that a quote typed at its end is read as its closing quote.
+; that a quote typed at its end is read as its closing quote. config.toml
+; also makes a space part of the word that completion filters by here.
 (step
   (static_parameter
     "\""
