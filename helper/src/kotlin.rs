@@ -14,7 +14,7 @@
 //! inside `@[...]`. The function may be in any class or object or at top
 //! level.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -88,6 +88,8 @@ pub struct Index {
     /// editor names through a link, or not through one.
     resolved_root: Option<PathBuf>,
     files: BTreeMap<PathBuf, Facts>,
+    /// The sources read from the editor's text: those it has open.
+    edited: BTreeSet<PathBuf>,
     steps: Option<Steps>,
 }
 
@@ -98,6 +100,7 @@ impl Index {
             root: root.to_path_buf(),
             resolved_root: fs::canonicalize(root).ok(),
             files: BTreeMap::new(),
+            edited: BTreeSet::new(),
             steps: None,
         };
         let mut sources = Vec::new();
@@ -142,27 +145,57 @@ impl Index {
         Some(self.root.join(relative))
     }
 
-    /// Reads `text` as the source at `path`.
+    /// Reads `text`, the editor's text of the source at `path`: it stands,
+    /// rather than the file on disk, until the editor closes the source or
+    /// the file is deleted.
     pub fn read(&mut self, path: &Path, text: &str) {
         if let Some(path) = self.own(path) {
-            self.files.insert(path, Facts::of(text));
+            self.files.insert(path.clone(), Facts::of(text));
+            self.edited.insert(path);
             self.steps = None;
+        }
+    }
+
+    /// The editor closed the source at `path`: the file on disk is read.
+    pub fn close(&mut self, path: &Path) {
+        if let Some(own) = self.own(path) {
+            self.edited.remove(&own);
+        }
+        self.load(path);
+    }
+
+    /// The file at `path` was made or changed on disk: it is read, unless
+    /// the editor has its text.
+    pub fn changed_on_disk(&mut self, path: &Path) {
+        if self
+            .own(path)
+            .is_some_and(|own| !self.edited.contains(&own))
+        {
+            self.load(path);
         }
     }
 
     /// Reads the source at `path` from disk; forgets it when there is none.
-    pub fn load(&mut self, path: &Path) {
+    fn load(&mut self, path: &Path) {
         match fs::read_to_string(path) {
-            Ok(text) => self.read(path, &text),
+            Ok(text) => {
+                if let Some(path) = self.own(path) {
+                    self.files.insert(path, Facts::of(&text));
+                    self.steps = None;
+                }
+            }
             Err(_) => self.remove(path),
         }
     }
 
+    /// The file at `path` was deleted: its steps are gone, also when the
+    /// editor has it open, until the editor gives its text again.
     pub fn remove(&mut self, path: &Path) {
-        if let Some(path) = self.own(path)
-            && self.files.remove(&path).is_some()
-        {
-            self.steps = None;
+        if let Some(path) = self.own(path) {
+            self.edited.remove(&path);
+            if self.files.remove(&path).is_some() {
+                self.steps = None;
+            }
         }
     }
 
@@ -1370,19 +1403,36 @@ mod tests {
     }
 
     #[test]
-    fn the_editor_s_text_replaces_the_file_s_until_it_is_loaded_again() {
+    fn the_editor_s_text_replaces_the_file_s_until_the_editor_closes_it() {
         let (root, mut index) = one("class Steps {\n    @Step(\"On disk\")\n    fun a() {}\n}\n");
         let path = root.path().join("src/test/kotlin/example/Steps.kt");
-        index.read(
-            &path,
-            &format!("{HEAD}class Steps {{\n    @Step(\"Unsaved\")\n    fun a() {{}}\n}}\n"),
-        );
-        assert_eq!(texts(&mut index), ["Unsaved"]);
-        index.load(&path);
+        let source = |text: &str| {
+            format!("{HEAD}class Steps {{\n    @Step(\"{text}\")\n    fun a() {{}}\n}}\n")
+        };
+        index.changed_on_disk(&path);
         assert_eq!(texts(&mut index), ["On disk"]);
+        fs::write(&path, source("Changed on disk")).unwrap();
+        index.changed_on_disk(&path);
+        assert_eq!(texts(&mut index), ["Changed on disk"]);
+        index.read(&path, &source("Unsaved"));
+        assert_eq!(texts(&mut index), ["Unsaved"]);
+        fs::write(&path, source("Changed while open")).unwrap();
+        index.changed_on_disk(&path);
+        assert_eq!(texts(&mut index), ["Unsaved"]);
+        index.close(&path);
+        assert_eq!(texts(&mut index), ["Changed while open"]);
+        index.read(&path, &source("Unsaved"));
         fs::remove_file(&path).unwrap();
-        index.load(&path);
+        index.remove(&path);
         assert!(texts(&mut index).is_empty());
+        assert!(!index.has(&path));
+        // Made again, as by a branch switch, while the editor has it open.
+        fs::write(&path, source("Made again")).unwrap();
+        index.changed_on_disk(&path);
+        assert_eq!(texts(&mut index), ["Made again"]);
+        index.close(&path);
+        fs::remove_file(&path).unwrap();
+        index.changed_on_disk(&path);
         assert!(!index.has(&path));
     }
 

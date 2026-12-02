@@ -104,6 +104,13 @@ it: specifications run with `gauge run` and Gauge's Java runner, as
 before. A step function's Kotlin is not compiled for this, so the steps
 are known as you type them, before you save.
 
+A Kotlin file changed outside Zed, by a pull, a branch switch, a stash
+or another editor, is read again when Zed reports the change, so the
+steps it adds or removes are marked without restarting Zed. While Zed
+has the file open, its text in Zed is what counts, unsaved changes
+included, until you close it. Gauge's own Java runner does not read a
+changed file again; this one departs from it there on purpose.
+
 The sources read are the `.kt` files in the project's folder and below,
 apart from hidden folders and, outside a `src` folder, the folders a
 build writes (`build`, `target`, `out`, `node_modules`): the usual Maven

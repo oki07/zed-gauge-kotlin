@@ -60,7 +60,8 @@ struct State {
 
 enum Change {
     Read(PathBuf, String),
-    Load(PathBuf),
+    Close(PathBuf),
+    ChangedOnDisk(PathBuf),
     Remove(PathBuf),
 }
 
@@ -130,7 +131,7 @@ impl KotlinFiles {
                     .collect()
             }
             Some("textDocument/didClose") => document(&params["textDocument"]["uri"])
-                .map(Change::Load)
+                .map(Change::Close)
                 .into_iter()
                 .collect(),
             Some("workspace/didChangeWatchedFiles") => params["changes"]
@@ -143,7 +144,7 @@ impl KotlinFiles {
                     Some(if change["type"] == 3 {
                         Change::Remove(path)
                     } else {
-                        Change::Load(path)
+                        Change::ChangedOnDisk(path)
                     })
                 })
                 .collect(),
@@ -205,7 +206,8 @@ impl Change {
     fn apply(self, index: &mut Index) {
         match self {
             Change::Read(path, text) => index.read(&path, &text),
-            Change::Load(path) => index.load(&path),
+            Change::Close(path) => index.close(&path),
+            Change::ChangedOnDisk(path) => index.changed_on_disk(&path),
             Change::Remove(path) => index.remove(&path),
         }
     }

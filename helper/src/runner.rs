@@ -399,12 +399,17 @@ impl Runner for Service {
         let path = Path::new(&request.file_path);
         let status = FileStatus::try_from(request.status).unwrap_or(FileStatus::Changed);
         let mut index = self.index();
-        // As Gauge's Java runner does: the editor's text while a file is
-        // open, the file on disk once it is closed or made.
+        // The editor's text while a file is open, the file on disk once it
+        // is closed, as Gauge's Java runner does. The daemon reports a file
+        // changed on disk as CREATED, as it reports one made. Gauge's Java
+        // runner reads a CREATED file only when it has none of it, and so
+        // keeps the old steps of a file a pull, a branch switch or another
+        // editor changed. This runner departs from it on purpose: it reads
+        // the file again, unless the editor has it open.
         match status {
             FileStatus::Opened | FileStatus::Changed => index.read(path, &request.content),
-            FileStatus::Created if index.has(path) => {}
-            FileStatus::Created | FileStatus::Closed => index.load(path),
+            FileStatus::Closed => index.close(path),
+            FileStatus::Created => index.changed_on_disk(path),
             FileStatus::Deleted => index.remove(path),
         }
         let taken = index.has(path);

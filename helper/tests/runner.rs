@@ -226,6 +226,112 @@ async fn answers_the_daemon_s_questions_from_the_kotlin_sources() {
     assert!(exits_within(&mut child, Duration::from_secs(5)));
 }
 
+/// What the daemon tells the runner of `file`.
+fn cached(file: &Path, status: FileStatus, content: &str) -> CacheFileRequest {
+    CacheFileRequest {
+        content: content.into(),
+        file_path: file.to_string_lossy().into(),
+        is_closed: false,
+        status: status.into(),
+    }
+}
+
+/// Whether the runner knows the step `text`.
+async fn knows(runner: &mut RunnerClient<Channel>, text: &str) -> bool {
+    runner
+        .validate_step(validate(text))
+        .await
+        .unwrap()
+        .into_inner()
+        .is_valid
+}
+
+/// The daemon reports a Kotlin file changed on disk, by a pull, a branch
+/// switch or another editor, as CREATED, as it reports one made.
+#[tokio::test]
+async fn a_file_changed_on_disk_is_read_again_unless_the_editor_has_it_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let file = project.join("src/test/kotlin/example/Steps.kt");
+    let source = |texts: &[&str]| {
+        let functions: String = texts
+            .iter()
+            .enumerate()
+            .map(|(n, text)| format!("    @Step(\"{text}\")\n    fun step{n}() {{\n    }}\n"))
+            .collect();
+        format!(
+            "package example\n\nimport com.thoughtworks.gauge.Step\n\nclass Steps {{\n{functions}}}\n"
+        )
+    };
+    fs::write(&file, source(&["Before"])).unwrap();
+    let (mut child, port) = start(Command::new(HELPER).arg("runner"), &project);
+    let mut runner = connect(port).await;
+    assert!(knows(&mut runner, "Before").await);
+
+    // A step added on disk.
+    fs::write(&file, source(&["Before", "Added"])).unwrap();
+    runner
+        .cache_file(cached(&file, FileStatus::Created, ""))
+        .await
+        .unwrap();
+    assert!(knows(&mut runner, "Added").await);
+    // A step deleted on disk.
+    fs::write(&file, source(&["Added"])).unwrap();
+    runner
+        .cache_file(cached(&file, FileStatus::Created, ""))
+        .await
+        .unwrap();
+    assert!(!knows(&mut runner, "Before").await);
+    assert!(knows(&mut runner, "Added").await);
+
+    // The editor's unsaved text stands while the file changes on disk.
+    runner
+        .cache_file(cached(&file, FileStatus::Opened, &source(&["Unsaved"])))
+        .await
+        .unwrap();
+    fs::write(&file, source(&["Changed while open"])).unwrap();
+    runner
+        .cache_file(cached(&file, FileStatus::Created, ""))
+        .await
+        .unwrap();
+    assert!(knows(&mut runner, "Unsaved").await);
+    assert!(!knows(&mut runner, "Changed while open").await);
+    // Closed, the file on disk is read, and is read again when it changes.
+    runner
+        .cache_file(cached(&file, FileStatus::Closed, ""))
+        .await
+        .unwrap();
+    assert!(knows(&mut runner, "Changed while open").await);
+    fs::write(&file, source(&["Changed after closing"])).unwrap();
+    runner
+        .cache_file(cached(&file, FileStatus::Created, ""))
+        .await
+        .unwrap();
+    assert!(knows(&mut runner, "Changed after closing").await);
+
+    // Deleted and made again while open, as by a branch switch: the file
+    // made is read.
+    runner
+        .cache_file(cached(&file, FileStatus::Opened, &source(&["Unsaved"])))
+        .await
+        .unwrap();
+    fs::remove_file(&file).unwrap();
+    runner
+        .cache_file(cached(&file, FileStatus::Deleted, ""))
+        .await
+        .unwrap();
+    assert!(!knows(&mut runner, "Unsaved").await);
+    fs::write(&file, source(&["Made again"])).unwrap();
+    runner
+        .cache_file(cached(&file, FileStatus::Created, ""))
+        .await
+        .unwrap();
+    assert!(knows(&mut runner, "Made again").await);
+
+    runner.kill(KillProcessRequest {}).await.unwrap();
+    assert!(exits_within(&mut child, Duration::from_secs(5)));
+}
+
 #[test]
 fn exits_when_the_process_that_started_it_is_gone() {
     let dir = tempfile::tempdir().unwrap();
