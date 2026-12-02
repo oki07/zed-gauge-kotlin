@@ -8,12 +8,14 @@
 //! different units ([`columns`]): the daemon gets the request, and the
 //! editor the answer, in its own count; a completion answer that Zed is to
 //! be given as it is to show it: a step's list narrowed, an error as an
-//! empty list, an item with an empty label left out ([`completion`]); and a
+//! empty list, an item with an empty label left out ([`completion`]); a
 //! diagnostic the daemon ends on line -1, which the editor would refuse
-//! with every other diagnostic of its file ([`ranges`]); and the daemon's
-//! answer to `initialize`, which also declares the folding ranges that the
-//! helper gives itself ([`folding`]). The log shows each as received and as
-//! passed on. Requests for folding ranges, and the editor's requests about
+//! with every other diagnostic of its file ([`ranges`]); the code lenses
+//! that run or debug a specification, which Zed cannot carry out, left
+//! out ([`lenses`]); and the daemon's answer to `initialize`, which also
+//! declares the folding ranges that the helper gives itself ([`folding`]).
+//! The log shows each as received and as passed on. Requests for folding
+//! ranges, and the editor's requests about
 //! a Kotlin document, are answered by the helper and do not reach the
 //! daemon.
 //!
@@ -56,6 +58,7 @@ use crate::daemon::{self, Daemon, Versions};
 use crate::folding;
 use crate::gauge_home::{self, GaugeHome};
 use crate::kotlin_files::{self, KotlinFiles};
+use crate::lenses;
 use crate::library::{self, Told};
 use crate::log::Log;
 use crate::ranges;
@@ -830,6 +833,18 @@ fn pass_on(
         && request.method == "initialize"
         && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
         && folding::declare(&mut answer)
+    {
+        log.line(&format!(
+            "gauge -> helper {} (answered in {} ms)",
+            logged(&message.body),
+            request.waited().as_millis()
+        ));
+        return send(output, &answer, "helper -> zed", log);
+    }
+    if let Some(request) = &answered
+        && request.method == "textDocument/codeLens"
+        && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
+        && lenses::answer(&mut answer)
     {
         log.line(&format!(
             "gauge -> helper {} (answered in {} ms)",

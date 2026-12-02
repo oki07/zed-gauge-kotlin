@@ -607,6 +607,7 @@ while IFS= read -r line; do
           answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":0,\"message\":\"Unable to parse text entered\"}}" ;;
         *'"method":"textDocument/completion"'*)
           answer "$(sed -e "s/ID/$id/" -e "s/AT/$at/g" listed.json)" ;;
+        *'"method":"textDocument/codeLens"'*) answer "$(sed -e "s/ID/$id/" lenses.json)" ;;
       esac ;;
   esac
 done
@@ -806,6 +807,77 @@ fn a_parameter_s_values_reach_the_editor_without_an_empty_one() {
     let mut expected = listed(&["gauge", "snap"]);
     expected["id"] = 1.into();
     assert_eq!(answer(1), expected);
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+}
+
+#[test]
+fn a_specification_s_run_and_debug_lenses_do_not_reach_the_editor() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
+    // As Gauge 1.6 answers for a specification with a data table and one
+    // scenario, its runner able to debug.
+    let lens = |line: u64, title: &str, command: &str, argument: &str| {
+        serde_json::json!({"range": {"start": {"line": line, "character": 0},
+                                     "end": {"line": line, "character": title.len()}},
+                           "command": {"title": title, "command": command,
+                                       "arguments": [argument]}})
+    };
+    let lenses = serde_json::json!({"jsonrpc": "2.0", "id": "ID", "result": [
+        lens(4, "Run Scenario", "gauge.execute", "specs/a.spec:5"),
+        lens(4, "Debug Scenario", "gauge.debug", "specs/a.spec:5"),
+        lens(0, "Run Spec", "gauge.execute", "specs/a.spec"),
+        lens(0, "Debug Spec", "gauge.debug", "specs/a.spec"),
+        lens(0, "Run in parallel", "gauge.execute.inParallel", "specs/a.spec"),
+    ]});
+    fs::write(
+        project.join("lenses.json"),
+        lenses.to_string().replace("\"ID\"", "ID"),
+    )
+    .unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), LISTING_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: serde_json::Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    let mut answer = |id: u64| loop {
+        let message: serde_json::Value = serde_json::from_str(&read_frame(&mut output)).unwrap();
+        if message["id"] == id && message.get("method").is_none() {
+            return message;
+        }
+    };
+    let uri = format!("file://{}/specs/a.spec", project.display());
+
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                            "params": {"capabilities": {}}}),
+    );
+    answer(0);
+    send(serde_json::json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/codeLens",
+                            "params": {"textDocument": {"uri": uri}}}),
+    );
+    assert_eq!(
+        answer(1),
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": []})
+    );
     drop(input);
     assert!(helper.wait().unwrap().success());
 }

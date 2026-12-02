@@ -24,6 +24,7 @@ mod folding;
 mod gauge_home;
 mod kotlin;
 mod kotlin_files;
+mod lenses;
 mod library;
 mod log;
 mod lsp;
