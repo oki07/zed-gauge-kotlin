@@ -212,10 +212,10 @@ your text.
 
 On a step with no text yet, `* `, open the list with `editor: show
 completions` (ctrl-space), or type the `*` and take a step from the list
-that opens then. On macOS ctrl-space selects the previous input source
-when more than one is turned on; run the command from the command
-palette then, or give `editor::ShowCompletions` another key in Zed's
-keymap.
+that opens then. On macOS, ctrl-space is also the system's shortcut for
+selecting the previous input source, and while that shortcut is on, Zed
+does not get the key: run the command from the command palette, or give
+`editor::ShowCompletions` another key in Zed's keymap.
 
 ### Steps from libraries
 
