@@ -108,7 +108,7 @@ impl Project {
         let path = dir.path().join("project");
         let bin = dir.path().join("bin");
         fs::create_dir_all(&path).unwrap();
-        fs::write(path.join("manifest.json"), "{}").unwrap();
+        fs::write(path.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
         fs::create_dir_all(&bin).unwrap();
         let gauge = bin.join("gauge");
         fs::write(&gauge, FAKE_GAUGE).unwrap();

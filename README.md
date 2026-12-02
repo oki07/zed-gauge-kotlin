@@ -60,27 +60,32 @@ No settings are needed when `gauge` is on the `PATH`
 
 ## Which folders are Gauge projects
 
-A folder is a Gauge project when it holds `manifest.json`, as it is for
-Gauge itself. Open the project's folder in Zed, or a folder above it, such
-as a repository that keeps its Gauge tests in a folder of their own:
+A folder is a Gauge project when its `manifest.json` names the project's
+language, such as `"Language": "java"`, as Gauge itself requires: in a
+folder whose `manifest.json` names none, Gauge's daemon shows an error
+and runs without the language's runner. So a `manifest.json` of another
+kind, such as a web app's or a browser extension's, does not make a
+Gauge project. Open the project's folder in Zed, or a folder above it,
+such as a repository that keeps its Gauge tests in a folder of their own:
 
-- When the folder you open holds `manifest.json`, the daemon runs there.
-- Otherwise, a specification or concept you open belongs to the nearest
-  folder that holds `manifest.json`, from the file's own folder up to the
-  one you opened, and the daemon of that Gauge project runs in its folder.
+- When the folder you open is a Gauge project, the daemon runs there.
+- Otherwise, a specification, concept or Kotlin file you open belongs to
+  the nearest Gauge project, from the file's own folder up to the one you
+  opened, and the daemon of that Gauge project runs in its folder.
   Each Gauge project gets its own daemon, so specifications of two
   projects in one window are each checked against their own project.
   Project symbols (`project symbols: toggle`) come from the project of the
   file you last worked in.
 - A file in no Gauge project keeps its colours and snippets; no daemon
-  runs for it, and nothing is written in its folder. Zed starts the
-  helper for Kotlin files too, so it also runs, idle, in a Kotlin
-  project that has no Gauge project. A `manifest.json` made while Zed is open,
-  in the file's folder or a folder above it, makes it part of a Gauge
-  project at once, without restarting Zed. Gauge reads `manifest.json`
-  when its daemon starts, so the daemon of such a project starts again
-  when you save a change to it, for example after filling in a new, empty
-  one.
+  runs for it, no message is shown, and nothing is written in its
+  folder. Zed starts the helper for Kotlin files too, so it also runs,
+  idle, in a Kotlin project that has no Gauge project. A `manifest.json`
+  made while Zed is open, in the file's folder or a folder above it,
+  makes it part of a Gauge project as soon as it is saved naming the
+  language, without restarting Zed. Gauge reads `manifest.json` when its
+  daemon starts, so the daemon of a project starts again when you save a
+  change to its `manifest.json`, and stops if it names no language any
+  more.
 
 This extension covers specifications and concepts, and reads the Kotlin
 files that implement the steps. Zed colours and checks those files with
@@ -329,8 +334,8 @@ with an error that says so, and nothing is changed.
 
 ## Files with errors
 
-Zed starts Gauge when the first specification or concept of the project
-is opened. Gauge then checks every specification and concept, and checks
+Zed starts Gauge when the first specification, concept or Kotlin file of
+the project is opened. Gauge then checks every specification and concept, and checks
 again when one changes, in Zed or on disk, so the others do not have to
 be open to be marked. Zed's project panel puts a red cross on the icon of a
 file with an error, a yellow triangle on that of a file with only
@@ -496,8 +501,8 @@ none. Do not use `lsp.gauge.binary.path` for this: that one replaces
 [Changing a setting](#changing-a-setting).
 
 When `gauge` cannot be started, Zed shows the reason as an error message
-from Gauge, at the bottom right, when the first specification or concept
-of the project opens, for example:
+from Gauge, at the bottom right, when the first specification, concept
+or Kotlin file of the project opens, for example:
 
 > Could not find executable `gauge` in `PATH`. Please make sure Gauge is
 > installed. If Gauge is installed then set the Gauge executable path in
@@ -573,8 +578,8 @@ home's configuration and plugins, with the helper in place of the Java
 runner ([above](#kotlin-step-implementations)).
 
 When the folder does not exist, Zed shows an error message that names it,
-at the bottom right, when the first specification or concept of the
-project opens, for example:
+at the bottom right, when the first specification, concept or Kotlin
+file of the project opens, for example:
 
 > Cannot use the Gauge home `/Users/you/gauge-home` set as
 > `lsp.gauge.settings.gauge_home` in Zed's settings: No such file or

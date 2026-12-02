@@ -1,12 +1,12 @@
-//! `lsp` in a folder that holds no manifest.json, and so is not a Gauge
-//! project itself.
+//! `lsp` in a folder that is not a Gauge project itself: it holds no
+//! manifest.json, or one that is not Gauge's ([`is_project`]).
 //!
 //! Zed starts one language server per opened folder, in that folder, and
 //! tells it nothing of the folders below. A Gauge project may still sit
 //! below it, or be made in it later. The helper then answers Zed's
 //! `initialize` itself, with no features, and writes nothing until it finds
 //! a Gauge project: the nearest folder, from an open document's own up to
-//! the opened one, that holds manifest.json. For each Gauge project it
+//! the opened one, that is one. For each Gauge project it
 //! finds it starts one more `gauge-kotlin-helper lsp` in the project's
 //! folder, which runs the daemon there, logs there and starts it again as
 //! in a folder that is a project. When that daemon has answered
@@ -18,7 +18,8 @@
 //! manifest.json was made or changed, so a project made while Zed is open is
 //! found without restarting Zed. Gauge reads manifest.json when its daemon
 //! starts, so a project whose manifest.json changes has its helper, and so
-//! its daemon, started again: one made in Zed is empty at first.
+//! its daemon, started again, unless it names no language any more. One
+//! made in Zed is empty at first, and is a project once it names one.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -415,7 +416,12 @@ impl Router {
         let root = state.root.clone();
         let closing = state.closing;
         let entry = &mut state.projects[project];
-        if closing || entry.helper.is_some() || (entry.ended && !again) {
+        // A project whose manifest.json changed may be one no more.
+        if closing
+            || entry.helper.is_some()
+            || (entry.ended && !again)
+            || !is_project(&entry.folder)
+        {
             return;
         }
         entry.ended = false;
@@ -749,12 +755,59 @@ fn register_request(
     (request, left_out)
 }
 
+/// Whether `folder` is a Gauge project as Gauge itself decides it: its
+/// manifest.json reads as Gauge's manifest and names the project's
+/// language (`isGaugeProject` in Gauge's `projectInit`). Gauge's daemon,
+/// started where it does not, shows an error and runs without a language
+/// runner. So a folder with a manifest.json of another kind, such as a web
+/// app's, is not a Gauge project.
+pub fn is_project(folder: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(folder.join(MANIFEST)) else {
+        return false;
+    };
+    // As Gauge reads it: past a byte order mark, as JSON values one after
+    // another, each read over the last into Gauge's manifest, whose fields
+    // are named in any case and must be of their type; other fields are
+    // left alone.
+    let text = String::from_utf8_lossy(&bytes);
+    let mut language = String::new();
+    for value in
+        serde_json::Deserializer::from_str(text.trim_start_matches('\u{feff}')).into_iter::<Value>()
+    {
+        let fields = match value {
+            Ok(Value::Object(fields)) => fields,
+            Ok(Value::Null) => continue,
+            _ => return false,
+        };
+        for (name, value) in fields {
+            let is_string = |value: &Value| matches!(value, Value::String(_) | Value::Null);
+            let fits = match name.to_ascii_lowercase().as_str() {
+                "language" | "environmentdir" => is_string(&value),
+                "plugins" => match &value {
+                    Value::Array(plugins) => plugins.iter().all(is_string),
+                    other => other.is_null(),
+                },
+                _ => true,
+            };
+            if !fits {
+                return false;
+            }
+            if let Value::String(text) = value
+                && name.eq_ignore_ascii_case("language")
+            {
+                language = text;
+            }
+        }
+    }
+    !language.is_empty()
+}
+
 /// The Gauge project a document belongs to: the nearest folder, from the
-/// document's own up to `root`, that holds manifest.json.
+/// document's own up to `root`, that is a Gauge project ([`is_project`]).
 fn project_of(root: &Path, document: &Path) -> Option<PathBuf> {
     let mut folder = document.parent()?;
     while folder.starts_with(root) {
-        if folder.join(MANIFEST).is_file() {
+        if is_project(folder) {
             return Some(folder.to_path_buf());
         }
         folder = folder.parent()?;
@@ -846,13 +899,48 @@ mod tests {
         let root = dir.path().join("opened");
         let project = root.join("tests/gauge");
         std::fs::create_dir_all(project.join("specs/deep")).unwrap();
-        std::fs::write(project.join(MANIFEST), "{}").unwrap();
+        std::fs::write(project.join(MANIFEST), r#"{"Language": "java"}"#).unwrap();
         let spec = project.join("specs/deep/a.spec");
         assert_eq!(project_of(&root, &spec), Some(project.clone()));
         assert_eq!(project_of(&root, &root.join("b.spec")), None);
         assert_eq!(project_of(&root, &root.join("tests/c.spec")), None);
         // Not above the opened folder.
         assert_eq!(project_of(&project.join("specs"), &spec), None);
+        // Past a manifest.json that is not Gauge's.
+        let web = project.join("web/src");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(project.join("web/manifest.json"), r#"{"name": "App"}"#).unwrap();
+        assert_eq!(project_of(&root, &web.join("Main.kt")), Some(project));
+    }
+
+    #[test]
+    fn a_folder_is_a_gauge_project_when_its_manifest_names_a_language_as_gauge_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let is = |manifest: &str| {
+            std::fs::write(dir.path().join(MANIFEST), manifest).unwrap();
+            is_project(dir.path())
+        };
+        assert!(!is_project(dir.path()), "no manifest.json");
+        assert!(is(r#"{"Language": "java", "Plugins": ["html-report"]}"#));
+        assert!(is(r#"{"language": "java", "EnvironmentDir": null}"#));
+        assert!(is("\u{feff}{\"LANGUAGE\": \"java\", \"Other\": [1, {}]}"));
+        assert!(is(r#"{"Plugins": []} {"Language": "java"} null"#));
+        // A web app's manifest, and those Gauge's daemon starts without a
+        // runner, showing an error.
+        assert!(!is(
+            r#"{"name": "Bookshop", "start_url": "/", "display": "standalone"}"#
+        ));
+        assert!(!is(""));
+        assert!(!is("{}"));
+        assert!(!is(r#"{"Language": ""}"#));
+        assert!(!is(r#"{"Language": "java", "Plugins": "html-report"}"#));
+        assert!(!is(r#"{"Language": "java"} ["more"]"#));
+        assert!(!is(r#"{"Language": "java"} {"#));
+        assert!(!is(r#"[{"Language": "java"}]"#));
+        assert!(!is(r#"{"Language": 1}"#));
+        std::fs::remove_file(dir.path().join(MANIFEST)).unwrap();
+        std::fs::create_dir(dir.path().join(MANIFEST)).unwrap();
+        assert!(!is_project(dir.path()), "a folder named manifest.json");
     }
 
     #[test]

@@ -89,7 +89,7 @@ impl Opened {
     fn project(&self, folder: &str) -> PathBuf {
         let folder = self.root.join(folder);
         fs::create_dir_all(folder.join("specs")).unwrap();
-        fs::write(folder.join("manifest.json"), "{}").unwrap();
+        fs::write(folder.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
         folder
     }
 
@@ -328,6 +328,26 @@ fn a_folder_that_is_no_gauge_project_gets_no_daemon_and_nothing_written() {
 }
 
 #[test]
+fn a_folder_with_a_manifest_that_is_not_gauge_s_gets_no_daemon_and_nothing_written() {
+    let opened = Opened::new();
+    fs::write(
+        opened.root.join("manifest.json"),
+        r#"{"name": "Bookshop", "start_url": "/", "display": "standalone"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(opened.root.join("src/main/kotlin/web")).unwrap();
+    let mut editor = Editor::start(&opened);
+    editor.initialize(&opened);
+    let kotlin = opened.uri("src/main/kotlin/web/Main.kt");
+    editor.open(&kotlin, "package web\n\nfun main() {}\n");
+    editor.open(&opened.uri("specs/a.spec"), "# A");
+    editor.definition(2, &kotlin);
+    assert!(cancelled(&editor.answer(2)));
+    assert!(editor.leave().success());
+    assert_eq!(opened.entries(), ["manifest.json", "specs", "src"]);
+}
+
+#[test]
 fn each_project_below_the_opened_folder_gets_its_own_daemon_in_its_folder() {
     let opened = Opened::new();
     let kotlin = opened.project("kotlin");
@@ -512,11 +532,22 @@ fn a_manifest_made_while_zed_is_open_starts_the_daemon_with_the_latest_text() {
     assert!(cancelled(&editor.answer(3)));
     assert_eq!(opened.entries(), ["specs"]);
 
-    fs::write(opened.root.join("manifest.json"), "{}").unwrap();
+    // Made empty, it names no language yet.
+    fs::write(opened.root.join("manifest.json"), "").unwrap();
     editor.send(
         json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
                        "params": {"changes": [{"uri": opened.uri("manifest.json"),
                                                "type": 1}]}}),
+    );
+    editor.definition(6, &spec);
+    assert!(cancelled(&editor.answer(6)));
+    assert_eq!(opened.entries(), ["manifest.json", "specs"]);
+
+    fs::write(opened.root.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
+    editor.send(
+        json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+                       "params": {"changes": [{"uri": opened.uri("manifest.json"),
+                                               "type": 2}]}}),
     );
     editor.registration("textDocument/definition");
     // No document has been spoken of since the project was made.
@@ -635,12 +666,36 @@ fn a_project_whose_manifest_changes_has_its_daemon_started_again() {
                 != "textDocument/definition"),
         "Zed is given the features once"
     );
+
+    // Changed to name no language, it is no Gauge project until it does
+    // again.
+    let changed = json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+                         "params": {"changes": [{"uri": opened.uri("project/manifest.json"),
+                                                 "type": 2}]}});
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    editor.send(changed.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while log(&project)
+        .matches("the helper of this project exited")
+        .count()
+        < 2
+    {
+        assert!(Instant::now() < deadline, "the daemon was not stopped");
+        thread::sleep(Duration::from_millis(50));
+    }
+    editor.definition(5, &spec);
+    assert!(cancelled(&editor.answer(5)));
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
+    editor.send(changed);
+    editor.definition(6, &spec);
+    assert_eq!(editor.answer(6)["result"], "answered in project");
+
     assert!(editor.leave().success());
     let opens = received(&project)
         .into_iter()
         .filter(|message| message["method"] == "textDocument/didOpen")
         .count();
-    assert_eq!(opens, 2, "each daemon is given the open document");
+    assert_eq!(opens, 3, "each daemon is given the open document");
     assert!(log(&project).contains("manifest.json changed; starting the helper again"));
 }
 

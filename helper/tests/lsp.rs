@@ -43,7 +43,7 @@ fn read_frame(output: &mut impl BufRead) -> String {
 fn helper_with_echo_gauge(dir: &Path) -> (PathBuf, Child) {
     let project = dir.join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     echo_gauge(&dir.join("bin"));
     let helper = Command::new(HELPER)
         .arg("lsp")
@@ -168,7 +168,7 @@ fn error_message(text: &str) -> String {
 #[test]
 fn shows_the_editor_that_gauge_is_not_on_path() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("manifest.json"), "{}").unwrap();
+    fs::write(dir.path().join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let (messages, stderr, success) = initialize_and_wait(dir.path(), &[], "/usr/bin:/bin");
     let text = "Could not find executable `gauge` in `PATH`. Please make sure Gauge is \
                 installed. If Gauge is installed then set the Gauge executable path in Zed's \
@@ -185,7 +185,7 @@ fn runs_the_gauge_the_settings_name_instead_of_the_one_on_path() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let elsewhere = dir.path().join("elsewhere");
     echo_gauge(&elsewhere);
     // The gauge on PATH would record its arguments in `args` too.
@@ -214,7 +214,7 @@ fn runs_the_gauge_the_settings_name_instead_of_the_one_on_path() {
 #[test]
 fn shows_the_editor_the_gauge_the_settings_name_when_it_cannot_run() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("manifest.json"), "{}").unwrap();
+    fs::write(dir.path().join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     // A gauge on PATH that works is not used in its place.
     echo_gauge(&dir.path().join("bin"));
     let path = format!("{}:/usr/bin:/bin", dir.path().join("bin").display());
@@ -234,7 +234,7 @@ fn exits_without_starting_the_daemon_when_the_editor_leaves_before_it_asked_anyt
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     echo_gauge(&dir.path().join("bin"));
     let done = Command::new(HELPER)
         .arg("lsp")
@@ -256,7 +256,7 @@ fn exits_without_starting_the_daemon_when_the_editor_leaves_before_it_asked_anyt
 #[test]
 fn a_gauge_that_only_prints_a_line_and_exits_with_an_error_is_reported() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("manifest.json"), "{}").unwrap();
+    fs::write(dir.path().join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let bin = dir.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
     // Asked for its version too, it prints the line and exits with 1.
@@ -282,7 +282,7 @@ fn the_daemon_gets_the_plugins_and_configuration_of_the_gauge_home_in_gauge_home
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let home = dir.path().join("second-home");
     for folder in ["config", "plugins/xml-report/0.5.3", "plugins/java/1.0.1"] {
         fs::create_dir_all(home.join(folder)).unwrap();
@@ -396,7 +396,7 @@ fn a_gauge_home_the_settings_name_that_does_not_exist_is_shown_and_not_made() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let user = dir.path().join("user");
     let shell = dir.path().join("shell-home");
     fs::create_dir_all(shell.join("plugins/xml-report/0.5.3")).unwrap();
@@ -444,7 +444,7 @@ fn a_leading_tilde_in_the_settings_is_the_users_home() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let user = dir.path().join("user");
     fs::create_dir_all(user.join("gauge-home/plugins/xml-report/0.5.3")).unwrap();
     gauge_that_makes_its_home(&user.join("tools/gauge"));
@@ -505,7 +505,7 @@ fn a_completion_on_a_line_outside_ascii_is_counted_as_each_side_counts() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(bin.join("gauge"), COUNTING_GAUGE).unwrap();
@@ -617,7 +617,7 @@ fn a_step_completion_is_narrowed_to_the_whole_typed_step_and_an_error_to_an_empt
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let item = |kind: &str, label: &str, snippet: &str| {
         serde_json::json!({"label": label, "detail": kind, "kind": 3, "filterText": label,
                            "insertTextFormat": 2, "textEdit": {"newText": snippet,
@@ -735,7 +735,7 @@ fn a_parameter_s_values_reach_the_editor_without_an_empty_one() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     // As Gauge lists the values of a file inside the quotes that start at
     // column 21 of `* Remember the word ""`, one of them from a step saved
     // with `""`.
@@ -809,7 +809,7 @@ fn folding_ranges_are_declared_and_given_by_the_helper_from_the_open_text() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("manifest.json"), "{}").unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(bin.join("gauge"), COUNTING_GAUGE).unwrap();

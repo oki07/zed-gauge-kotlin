@@ -49,7 +49,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
        gauge-kotlin-helper runner
 
-  lsp    in a Gauge project (a directory with manifest.json): run
+  lsp    in a Gauge project (a directory whose manifest.json names the
+         project's language, as Gauge requires): run
          `gauge daemon --lsp` there and pass the language server protocol
          through between it and the editor, starting the daemon again when
          it stops on its own; in any other directory: do the same for each
@@ -83,7 +84,7 @@ fn main() -> ExitCode {
             let gauge = rest
                 .get(1)
                 .map(|gauge| settings::path(gauge.as_ref(), home.as_deref()));
-            if Path::new(router::MANIFEST).is_file() {
+            if router::is_project(Path::new(".")) {
                 lsp::run(gauge)
             } else {
                 router::run(gauge)
