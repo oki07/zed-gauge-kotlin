@@ -747,10 +747,11 @@ filter the tags by `Tags:` and show none, so the helper makes each tag
 match it;
 for a completion on a line with characters
 outside ASCII, where Gauge counts a column in bytes and Zed in UTF-16
-code units, so the helper gives each the columns in its own count; and
+code units, so the helper gives each the columns in its own count;
 for a diagnostic Gauge ends on line -1, which Zed would refuse together
 with the file's other diagnostics, so the helper ends it on the line it
-starts on. A
+starts on; and for a specification's code lenses, whose run and debug
+lenses it leaves out ([above](#running-specifications)). A
 message longer than 500 bytes is cut there and ends with its full length, such
 as `... (1116 bytes)`. An answer to one of Zed's requests ends with the
 time the request waited for it, such as `(answered in 3 ms)`.
