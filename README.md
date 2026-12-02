@@ -27,7 +27,8 @@ rustup; and git access to the two repositories this extension is built
 from: this one and
 [tree-sitter-gauge](https://github.com/oki07/tree-sitter-gauge). Both are
 private, so git must be able to fetch them with your credentials (for
-example after `gh auth setup-git`).
+example after `gh auth setup-git`). To preview a file as HTML, Gauge's
+Spectacle plugin too ([below](#previewing-a-file)).
 
 1. Install the helper:
 
@@ -663,6 +664,27 @@ property of the same name.
 The task starts in the folder open in Zed. When the Gauge project is a
 folder below it, name that folder in the task's `"cwd"`, such as
 `"cwd": "$ZED_WORKTREE_ROOT/acceptance"`.
+
+## Previewing a file
+
+"Gauge: preview this file" in the task list (`task: spawn`), while a
+specification or concept is open, opens the file as an HTML page in
+your default browser. It saves the file and runs `gauge docs spectacle`
+with it in the Gauge project's folder: Gauge's Spectacle plugin makes
+the page from the file's Markdown as written, so a concept's steps are
+not expanded where a specification uses it. Spectacle is installed
+into Gauge's home with `gauge install spectacle`.
+
+The page is written to the helper's cache folder
+([above](#steps-from-libraries)), below `previews/`, and opened with
+`open` (`xdg-open` other than on macOS). It is the file as it was at
+the preview: reloading it in the browser does not read the file again,
+running the task again does. The task's terminal opens in the
+background and closes when the page has been opened; when Gauge or
+Spectacle fails, it stays open with what they printed. The preview
+takes `gauge-kotlin-helper`, `gauge` and `GAUGE_HOME` from the
+environment Zed gives a task, as a run does
+([above](#running-specifications)).
 
 ## Where Gauge's tools are found
 

@@ -67,5 +67,17 @@
     "command": "gauge-kotlin-helper run --failed",
     "cwd": "$ZED_DIRNAME",
     "save": "all"
+  },
+  {
+    // The task list. Gauge's Spectacle plugin makes an HTML page of the
+    // file, which opens in the default browser. The terminal stays in the
+    // background and closes when the page has opened; it stays open with
+    // what went wrong otherwise.
+    "label": "Gauge: preview this file",
+    "command": "gauge-kotlin-helper preview \"$ZED_FILE\"",
+    "cwd": "$ZED_DIRNAME",
+    "save": "current",
+    "reveal": "no_focus",
+    "hide": "on_success"
   }
 ]
