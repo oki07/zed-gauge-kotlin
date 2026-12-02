@@ -47,6 +47,12 @@
 //! the item's edit in front of it, `Tags:smoke`, as an editor that filters
 //! by the edit's range would show every tag there.
 //!
+//! A list of tags is marked incomplete too, so that Zed asks again at each
+//! keystroke, and a tag typed in full gets an empty list, as a step does:
+//! once the text an item's edit replaces is the text it would put there,
+//! spaces at either end aside, Enter at the end of `Tags: smoke` starts the
+//! next line instead of taking `smoke` again.
+//!
 //! The typed step is read as far as matching needs: a value in quotes, with
 //! `\` keeping a quote in it, or a name in angle brackets. What the step
 //! means is still Gauge's: only its own items are kept, and an item it does
@@ -84,8 +90,7 @@ pub fn asked<'a>(request: &Value, text_of: impl FnOnce(&str) -> Option<&'a str>)
 /// Gives Gauge's answer `answer` to the completion asked at `asked` as Zed
 /// is to show it (see the module's documentation). False when it is left
 /// as it is: a list that is not of steps, such as one of a parameter's
-/// values, with no item whose label is empty, or a list of tags that Zed
-/// filters by a word that starts where their edits start.
+/// values, with no item whose label is empty.
 pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
     if answer.get("error").is_some() {
         if let Some(message) = answer.as_object_mut() {
@@ -109,7 +114,15 @@ pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
             .all(|item| matches!(item["detail"].as_str(), Some("Step" | "Concept")));
     let tags = !items.is_empty() && items.iter().all(|item| item["detail"] == "Tag");
     if tags {
-        return filtered_from_the_word(items, asked) || blank;
+        filtered_from_the_word(items, asked);
+        if items
+            .iter()
+            .any(|item| puts_back_its_tag(item, &asked.line))
+        {
+            items.clear();
+        }
+        list["isIncomplete"] = true.into();
+        return true;
     }
     if !steps {
         return blank;
@@ -145,11 +158,9 @@ fn typed_step(line: &str, caret: u64) -> String {
 /// Puts in front of the filter text of each item of `items` whose edit
 /// starts on the line asked about, after the start of the word Zed filters
 /// by there and not after the caret, the part of that word before the edit.
-/// True when an item was changed.
-fn filtered_from_the_word(items: &mut [Value], asked: &Asked) -> bool {
+fn filtered_from_the_word(items: &mut [Value], asked: &Asked) {
     let line = &asked.line.text;
     let (word, caret) = word_before(line, asked.caret);
-    let mut changed = false;
     for item in items {
         let start = &item["textEdit"]["range"]["start"];
         let Some(edit) = start["character"]
@@ -164,9 +175,24 @@ fn filtered_from_the_word(items: &mut [Value], asked: &Asked) -> bool {
             .and_then(Value::as_str)
             .unwrap_or_default();
         item["filterText"] = format!("{}{filter}", slice(line, word, edit)).into();
-        changed = true;
     }
-    changed
+}
+
+/// Whether the tag item `item` would put back the tag that its edit
+/// replaces on `line`: whether that text is its new text, spaces at either
+/// end aside, as Gauge reads a tags line.
+fn puts_back_its_tag(item: &Value, line: &Line) -> bool {
+    let edit = &item["textEdit"];
+    let range = &edit["range"];
+    let replaced = (range["start"]["line"] == line.number && range["end"]["line"] == line.number)
+        .then(|| range["start"]["character"].as_u64())
+        .flatten()
+        .zip(range["end"]["character"].as_u64())
+        .map(|(start, end)| slice(&line.text, start, end));
+    edit["newText"]
+        .as_str()
+        .zip(replaced)
+        .is_some_and(|(new, replaced)| new.trim() == replaced.trim())
 }
 
 /// Where the word that Zed filters a completion list by starts, for the
@@ -690,13 +716,13 @@ mod tests {
         assert_eq!(answer, names);
     }
 
-    /// The tags Gauge lists on the tags line `text`, with the caret at its
-    /// end: each replaces the line from the column `start`, after the last
-    /// colon or comma, to the caret with a space and the tag, and is
-    /// filtered by the tag; in both, the tag is followed by `suffix`, the
-    /// comma Gauge adds when text follows the caret.
-    fn tags(text: &str, start: u64, suffix: &str) -> Value {
-        let end = line(text).caret;
+    /// The tags Gauge lists on the tags line `text` with the caret at the
+    /// column `caret`: each replaces the line from the column `start`,
+    /// after the last colon or comma before the caret, to the column `end`
+    /// with a space and the tag, and is filtered by the tag; in both, the
+    /// tag is followed by `suffix`, the comma Gauge adds when its edit ends
+    /// at a comma after the caret.
+    fn tags_at(text: &str, caret: u64, start: u64, end: u64, suffix: &str) -> (Value, Asked) {
         let tag = |label: &str| {
             json!({"label": label, "kind": 6, "detail": "Tag", "sortText": format!("a{label}"),
                    "filterText": format!("{label}{suffix}"), "insertTextFormat": 1,
@@ -704,17 +730,33 @@ mod tests {
                                           "end": {"line": 4, "character": end}},
                                 "newText": format!(" {label}{suffix}")}})
         };
-        json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
-               "items": [tag("smoke"), tag("vowels"), tag("slow")]}})
+        let answer = json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
+                            "items": [tag("smoke"), tag("vowels"), tag("slow")]}});
+        (
+            answer,
+            Asked {
+                caret,
+                ..line(text)
+            },
+        )
     }
 
-    fn filter_texts(answer: &Value) -> Vec<&str> {
-        answer["result"]["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| item["filterText"].as_str().unwrap())
-            .collect()
+    /// The tags Gauge lists on the tags line `text` with the caret at its
+    /// end, each replacing the line from the column `start` to the caret.
+    fn tags(text: &str, start: u64) -> (Value, Asked) {
+        let caret = line(text).caret;
+        tags_at(text, caret, start, caret, "")
+    }
+
+    /// `answer` as the helper is to give it: marked incomplete, and each
+    /// item filtered with `word` in front of its filter text.
+    fn incomplete(mut answer: Value, word: &str) -> Value {
+        answer["result"]["isIncomplete"] = true.into();
+        for item in answer["result"]["items"].as_array_mut().unwrap() {
+            let filter = item["filterText"].as_str().unwrap().to_string();
+            item["filterText"] = format!("{word}{filter}").into();
+        }
+        answer
     }
 
     #[test]
@@ -724,61 +766,85 @@ mod tests {
             ("tags:", 5, "tags:"),
             ("  Tags:", 7, "Tags:"),
             ("Tags:s", 5, "Tags:"),
-            ("Tags:smoke,", 11, ""),
         ] {
-            let mut answer = tags(text, start, "");
-            let mut expected = answer.clone();
-            for item in expected["result"]["items"].as_array_mut().unwrap() {
-                item["filterText"] = format!("{word}{}", item["label"].as_str().unwrap()).into();
-            }
-            assert_eq!(
-                super::answer(&mut answer, &line(text)),
-                !word.is_empty(),
-                "{text}"
-            );
+            let (mut answer, asked) = tags(text, start);
+            let expected = incomplete(answer.clone(), word);
+            assert!(super::answer(&mut answer, &asked), "{text}");
             assert_eq!(answer, expected, "{text}");
         }
-        assert_eq!(
-            filter_texts(&answered_tags("Tags:", 5, ",")),
-            ["Tags:smoke,", "Tags:vowels,", "Tags:slow,"]
-        );
-    }
-
-    fn answered_tags(text: &str, start: u64, suffix: &str) -> Value {
-        let mut answer = tags(text, start, suffix);
-        super::answer(&mut answer, &line(text));
-        answer
+        // With Gauge's comma: the caret right after the colon of
+        // `Tags:, slow`.
+        let (mut answer, asked) = tags_at("Tags:, slow", 5, 5, 6, ",");
+        let expected = incomplete(answer.clone(), "Tags:");
+        assert!(super::answer(&mut answer, &asked));
+        assert_eq!(answer, expected);
     }
 
     #[test]
-    fn tags_after_a_space_or_a_comma_are_left_as_they_are() {
+    fn tags_after_a_space_or_a_comma_keep_their_filter_text() {
         for (text, start) in [
             ("Tags: ", 5),
             ("Tags: s", 5),
+            ("Tags:smoke,", 11),
             ("tags: smoke,", 12),
             ("Tags: smoke, ", 12),
             ("Tags: smoke, vo", 12),
             ("Tags: smoke,vo", 12),
             ("Tags: caf\u{e9} \u{1f4da},", 14),
         ] {
-            let given = tags(text, start, "");
-            let mut answer = given.clone();
-            assert!(!super::answer(&mut answer, &line(text)), "{text}");
-            assert_eq!(answer, given, "{text}");
+            let (mut answer, asked) = tags(text, start);
+            let expected = incomplete(answer.clone(), "");
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(answer, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_tag_typed_in_full_gets_an_empty_list() {
+        let empty = json!({"jsonrpc": "2.0", "id": 7,
+                           "result": {"isIncomplete": true, "items": []}});
+        for (mut answer, asked) in [
+            tags("Tags: smoke", 5),
+            tags("tags: slow", 5),
+            tags("Tags:smoke", 5),
+            tags("Tags: smoke, slow", 12),
+            tags("Tags: smoke,slow", 12),
+            tags("  Tags:  vowels  ", 7),
+            // The caret after `smoke` in `Tags: smoke, slow`: Gauge's edit
+            // takes in the comma after it and puts one back.
+            tags_at("Tags: smoke, slow", 11, 5, 12, ","),
+        ] {
+            let text = asked.line.text.clone();
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(answer, empty, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_tag_still_being_typed_keeps_the_list() {
+        for (mut answer, asked) in [
+            tags("Tags: smok", 5),
+            tags("Tags: smoke, sl", 12),
+            tags_at("Tags: smo, slow", 9, 5, 10, ","),
+        ] {
+            let text = asked.line.text.clone();
+            let expected = incomplete(answer.clone(), "");
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(answer, expected, "{text}");
         }
     }
 
     #[test]
     fn an_empty_tag_is_dropped() {
-        let mut answer = tags("Tags: ", 5, "");
-        let expected = answer.clone();
+        let (mut answer, asked) = tags("Tags: ", 5);
+        let expected = incomplete(answer.clone(), "");
         let mut empty = answer["result"]["items"][0].clone();
         empty["label"] = "".into();
         answer["result"]["items"]
             .as_array_mut()
             .unwrap()
             .push(empty);
-        assert!(super::answer(&mut answer, &line("Tags: ")));
+        assert!(super::answer(&mut answer, &asked));
         assert_eq!(answer, expected);
     }
 
