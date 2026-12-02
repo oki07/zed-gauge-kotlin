@@ -139,6 +139,10 @@ be read, for example
 and the steps that use that text are shown as undefined in the
 specifications. The diagnostics view lists both.
 
+Go to definition on a step opens its Kotlin function. Put the caret on
+the step's line: in the rows of a table under the step, as on any other
+line that is not a step, it does nothing.
+
 A step that has neither an implementation nor a concept is underlined as
 an error, in specifications and in concepts; its diagnostic carries a
 Kotlin function to start from. The underline covers the step's line, not
