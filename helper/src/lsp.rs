@@ -8,7 +8,7 @@
 //! different units ([`columns`]): the daemon gets the request, and the
 //! editor the answer, in its own count; a completion answer that Zed is to
 //! be given as it is to show it: a step's list narrowed, an error as an
-//! empty list, a value with an empty label left out ([`completion`]); and a
+//! empty list, an item with an empty label left out ([`completion`]); and a
 //! diagnostic the daemon ends on line -1, which the editor would refuse
 //! with every other diagnostic of its file ([`ranges`]). The log shows each
 //! as received and as passed on.

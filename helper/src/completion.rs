@@ -33,9 +33,10 @@
 //!
 //! In any list, an item with an empty label is dropped. Inside the quotes
 //! of a parameter Gauge lists the values the file's steps use, and a step
-//! saved with `""` gives one: Zed shows it as a blank row at the top of the
-//! list, selected, so that Enter takes it. The Gauge plugin for IntelliJ
-//! skips empty values too.
+//! saved with `""` gives one; inside its angle brackets, the names, and a
+//! step saved with `<>` gives one. Zed shows it as a blank row at the top
+//! of the list, selected, so that Enter takes it. The Gauge plugin for
+//! IntelliJ skips empty values too.
 //!
 //! The typed step is read as far as matching needs: a value in quotes, with
 //! `\` keeping a quote in it, or a name in angle brackets. What the step
@@ -607,6 +608,31 @@ mod tests {
             answer,
             json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false, "items": []}})
         );
+    }
+
+    /// A name as Gauge lists it inside the angle brackets of a parameter
+    /// that starts at column 12.
+    fn name(label: &str) -> Value {
+        json!({"label": label, "kind": 6, "detail": "dynamic", "filterText": format!("{label}>"),
+               "textEdit": {"range": {"start": {"line": 4, "character": 12},
+                                      "end": {"line": 4, "character": 13}},
+                            "newText": format!("{label}>")},
+               "insertTextFormat": 1})
+    }
+
+    #[test]
+    fn names_are_left_as_they_are_but_an_empty_one() {
+        let asked = line("* The word <");
+        let names = json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
+                           "items": [name("first name"), name("count")]}});
+        let mut answer = names.clone();
+        assert!(!super::answer(&mut answer, &asked));
+        assert_eq!(answer, names);
+
+        let mut answer = json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
+                                "items": [name("first name"), name(""), name("count")]}});
+        assert!(super::answer(&mut answer, &asked));
+        assert_eq!(answer, names);
     }
 
     #[test]
