@@ -48,6 +48,7 @@ use crate::gauge_home::{self, GaugeHome};
 use crate::kotlin_files::{self, KotlinFiles};
 use crate::library::{self, Told};
 use crate::log::Log;
+use crate::ranges;
 use crate::router::uri_of;
 use crate::session::{REPLAY_INITIALIZE_ID, Session};
 use crate::version;
@@ -818,6 +819,13 @@ fn pass_on(
             send(output, &told, "helper -> zed", log)?;
         }
         return send(output, &answer, "helper -> zed", log);
+    }
+    if answered.is_none()
+        && let Ok(mut notice) = serde_json::from_slice::<Value>(&message.body)
+        && ranges::repair(&mut notice)
+    {
+        log.line(&format!("gauge -> helper {}", logged(&message.body)));
+        return send(output, &notice, "helper -> zed", log);
     }
     match answered {
         Some(request) => log.line(&format!(

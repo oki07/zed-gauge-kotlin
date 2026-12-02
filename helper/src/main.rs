@@ -21,6 +21,7 @@ mod kotlin_files;
 mod library;
 mod log;
 mod lsp;
+mod ranges;
 mod router;
 mod runner;
 mod session;
