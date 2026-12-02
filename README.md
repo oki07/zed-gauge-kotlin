@@ -250,6 +250,21 @@ those of the whole file, in every scenario: a column of a table under a
 scenario heading is listed once a step of the file uses it, and not
 before. Names of other files are not listed.
 
+### Completing a tag
+
+On a tags line, `Tags:` or `tags:` under a specification or a scenario
+heading, completion lists the tags of the project's specifications, each
+marked `Tag`. Typing the colon opens the list, and so does a comma after
+a tag. A space closes it; type the first letters of a tag to open it
+again, narrowed, or open it with `editor: show completions` (see
+[above](#completing-a-step)). Taking a tag, with Enter or Tab, puts it
+after the colon or the comma with one space before it, as in `Tags:
+smoke, slow`.
+
+Gauge reads the tags from the files as last saved: a tag typed since is
+listed once its file is saved. The list holds every tag of the project,
+also those the line already has.
+
 ### Steps from libraries
 
 Steps whose `@Step` method is in a library, a JAR on the project's
@@ -529,6 +544,9 @@ the steps that hold what you typed ([above](#completing-a-step)), and
 for an error answer to a completion, which it gives Zed as an empty list;
 for a list of a parameter's values or names that holds an empty one,
 which it leaves out ([above](#completing-a-value));
+for a list of tags asked for right after the colon, where Zed would
+filter the tags by `Tags:` and show none, so the helper makes each tag
+match it;
 for a completion on a line with characters
 outside ASCII, where Gauge counts a column in bytes and Zed in UTF-16
 code units, so the helper gives each the columns in its own count; and
