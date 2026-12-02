@@ -520,8 +520,12 @@ A project with neither a `pom.xml` nor a Gradle build file is not built,
 and `gauge run` runs alone.
 
 The run takes `gauge-kotlin-helper`, `gauge`, the build tool and
-`GAUGE_HOME` from the environment of Zed's terminal, not from Zed's
-settings for the language server ([below](#gauges-home)).
+`GAUGE_HOME` from the environment Zed gives a task: the one it read from
+your shell for the project, in an interactive shell that runs your
+startup files again. A variable your shell sets, such as `PATH`, keeps
+your shell's value there even when Zed's `terminal.env` setting names
+it. Zed's settings for the language server do not apply
+([below](#gauges-home)).
 
 ## Where Gauge's tools are found
 
