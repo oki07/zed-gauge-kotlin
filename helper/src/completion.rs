@@ -38,6 +38,15 @@
 //! of the list, selected, so that Enter takes it. The Gauge plugin for
 //! IntelliJ skips empty values too.
 //!
+//! On a tags line, Gauge lists the project's tags, each to be put after the
+//! colon or the comma before the caret. Zed filters a list by the word
+//! before the caret, and the extension's language configs make the colon
+//! part of a word (snippet names start with one), so right after `Tags:`
+//! that word is `Tags:` and no tag would be shown. In a list of tags, each
+//! item is filtered by its tag with the part of that word that comes before
+//! the item's edit in front of it, `Tags:smoke`, as an editor that filters
+//! by the edit's range would show every tag there.
+//!
 //! The typed step is read as far as matching needs: a value in quotes, with
 //! `\` keeping a quote in it, or a name in angle brackets. What the step
 //! means is still Gauge's: only its own items are kept, and an item it does
@@ -75,7 +84,8 @@ pub fn asked<'a>(request: &Value, text_of: impl FnOnce(&str) -> Option<&'a str>)
 /// Gives Gauge's answer `answer` to the completion asked at `asked` as Zed
 /// is to show it (see the module's documentation). False when it is left
 /// as it is: a list that is not of steps, such as one of a parameter's
-/// values or of tags, with no item whose label is empty.
+/// values, with no item whose label is empty, or a list of tags that Zed
+/// filters by a word that starts where their edits start.
 pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
     if answer.get("error").is_some() {
         if let Some(message) = answer.as_object_mut() {
@@ -97,6 +107,10 @@ pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
         && items
             .iter()
             .all(|item| matches!(item["detail"].as_str(), Some("Step" | "Concept")));
+    let tags = !items.is_empty() && items.iter().all(|item| item["detail"] == "Tag");
+    if tags {
+        return filtered_from_the_word(items, asked) || blank;
+    }
     if !steps {
         return blank;
     }
@@ -126,6 +140,47 @@ fn typed_step(line: &str, caret: u64) -> String {
     let before = slice(line, 0, caret);
     let after_star = before.trim_start().strip_prefix('*').unwrap_or_default();
     after_star.trim_start().to_string()
+}
+
+/// Puts in front of the filter text of each item of `items` whose edit
+/// starts on the line asked about, after the start of the word Zed filters
+/// by there and not after the caret, the part of that word before the edit.
+/// True when an item was changed.
+fn filtered_from_the_word(items: &mut [Value], asked: &Asked) -> bool {
+    let line = &asked.line.text;
+    let (word, caret) = word_before(line, asked.caret);
+    let mut changed = false;
+    for item in items {
+        let start = &item["textEdit"]["range"]["start"];
+        let Some(edit) = start["character"]
+            .as_u64()
+            .filter(|&edit| start["line"] == asked.line.number && word < edit && edit <= caret)
+        else {
+            continue;
+        };
+        let filter = item
+            .get("filterText")
+            .or_else(|| item.get("label"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        item["filterText"] = format!("{}{filter}", slice(line, word, edit)).into();
+        changed = true;
+    }
+    changed
+}
+
+/// Where the word that Zed filters a completion list by starts, for the
+/// caret at the column `caret` of `line`, and where the caret is, as far as
+/// the line goes; both in UTF-16 code units. The word is the run of
+/// letters, digits, `_` and `:` before the caret: Zed counts the first
+/// three, and the extension's language configs add the colon
+/// (`completion_query_characters`).
+fn word_before(line: &str, caret: u64) -> (u64, u64) {
+    let before = slice(line, 0, caret);
+    let ahead_of_word =
+        before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':');
+    let units = |text: &str| text.encode_utf16().count() as u64;
+    (units(ahead_of_word), units(before))
 }
 
 /// `line` from the column `start` to the column `end`, in UTF-16 code
@@ -633,6 +688,112 @@ mod tests {
                                 "items": [name("first name"), name(""), name("count")]}});
         assert!(super::answer(&mut answer, &asked));
         assert_eq!(answer, names);
+    }
+
+    /// The tags Gauge lists on the tags line `text`, with the caret at its
+    /// end: each replaces the line from the column `start`, after the last
+    /// colon or comma, to the caret with a space and the tag, and is
+    /// filtered by the tag; in both, the tag is followed by `suffix`, the
+    /// comma Gauge adds when text follows the caret.
+    fn tags(text: &str, start: u64, suffix: &str) -> Value {
+        let end = line(text).caret;
+        let tag = |label: &str| {
+            json!({"label": label, "kind": 6, "detail": "Tag", "sortText": format!("a{label}"),
+                   "filterText": format!("{label}{suffix}"), "insertTextFormat": 1,
+                   "textEdit": {"range": {"start": {"line": 4, "character": start},
+                                          "end": {"line": 4, "character": end}},
+                                "newText": format!(" {label}{suffix}")}})
+        };
+        json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
+               "items": [tag("smoke"), tag("vowels"), tag("slow")]}})
+    }
+
+    fn filter_texts(answer: &Value) -> Vec<&str> {
+        answer["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["filterText"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn right_after_the_colon_tags_are_filtered_with_the_word_before_it() {
+        for (text, start, word) in [
+            ("Tags:", 5, "Tags:"),
+            ("tags:", 5, "tags:"),
+            ("  Tags:", 7, "Tags:"),
+            ("Tags:s", 5, "Tags:"),
+            ("Tags:smoke,", 11, ""),
+        ] {
+            let mut answer = tags(text, start, "");
+            let mut expected = answer.clone();
+            for item in expected["result"]["items"].as_array_mut().unwrap() {
+                item["filterText"] = format!("{word}{}", item["label"].as_str().unwrap()).into();
+            }
+            assert_eq!(
+                super::answer(&mut answer, &line(text)),
+                !word.is_empty(),
+                "{text}"
+            );
+            assert_eq!(answer, expected, "{text}");
+        }
+        assert_eq!(
+            filter_texts(&answered_tags("Tags:", 5, ",")),
+            ["Tags:smoke,", "Tags:vowels,", "Tags:slow,"]
+        );
+    }
+
+    fn answered_tags(text: &str, start: u64, suffix: &str) -> Value {
+        let mut answer = tags(text, start, suffix);
+        super::answer(&mut answer, &line(text));
+        answer
+    }
+
+    #[test]
+    fn tags_after_a_space_or_a_comma_are_left_as_they_are() {
+        for (text, start) in [
+            ("Tags: ", 5),
+            ("Tags: s", 5),
+            ("tags: smoke,", 12),
+            ("Tags: smoke, ", 12),
+            ("Tags: smoke, vo", 12),
+            ("Tags: smoke,vo", 12),
+            ("Tags: caf\u{e9} \u{1f4da},", 14),
+        ] {
+            let given = tags(text, start, "");
+            let mut answer = given.clone();
+            assert!(!super::answer(&mut answer, &line(text)), "{text}");
+            assert_eq!(answer, given, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_empty_tag_is_dropped() {
+        let mut answer = tags("Tags: ", 5, "");
+        let expected = answer.clone();
+        let mut empty = answer["result"]["items"][0].clone();
+        empty["label"] = "".into();
+        answer["result"]["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(empty);
+        assert!(super::answer(&mut answer, &line("Tags: ")));
+        assert_eq!(answer, expected);
+    }
+
+    #[test]
+    fn the_word_zed_filters_by_is_letters_digits_underscores_and_colons() {
+        assert_eq!(word_before("Tags:", 5), (0, 5));
+        assert_eq!(word_before("Tags: smoke_2", 13), (6, 13));
+        assert_eq!(word_before("Tags: smoke,", 12), (12, 12));
+        assert_eq!(word_before("Tags: smoke,", 3), (0, 3));
+        // A caret past the end of the line is taken at its end.
+        assert_eq!(word_before("Tags:", 9), (0, 5));
+        // Columns count UTF-16 code units: the emoji is two, and so is the
+        // mathematical letter, which is a letter to Zed.
+        assert_eq!(word_before("\u{1f4da} \u{1d400}b:", 6), (3, 6));
+        assert_eq!(word_before("\u{1f4da}caf\u{e9}", 6), (2, 6));
     }
 
     #[test]
