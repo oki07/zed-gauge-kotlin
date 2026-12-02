@@ -22,8 +22,9 @@
 //!   typed, so that Zed's own filter by the word before the caret, which
 //!   minds capitals once that word has one, keeps what the helper kept.
 //!
-//! An item that would leave the step as it is goes, so Enter at the end of
-//! a step typed in full starts the next step.
+//! A step typed in full, one that an item would leave as it is, gets an
+//! empty list, even when a longer step holds it: Enter at the end of it
+//! starts the next step instead of taking the longer one.
 //!
 //! An error answer becomes an empty list. Gauge answers one when it cannot
 //! read the typed step ("Unable to parse text entered", for a `{` in it);
@@ -91,7 +92,20 @@ pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
     }
     let typed = typed_step(&asked.line.text, asked.caret);
     let typed_parts = parts(&typed, Part::typed);
-    items.retain_mut(|item| keep(item, &typed, &typed_parts, &asked.line.text));
+    let mut typed_in_full = false;
+    items.retain_mut(
+        |item| match fit(item, &typed, &typed_parts, &asked.line.text) {
+            Fit::Completes => true,
+            Fit::TypedInFull => {
+                typed_in_full = true;
+                false
+            }
+            Fit::Elsewhere => false,
+        },
+    );
+    if typed_in_full {
+        items.clear();
+    }
     list["isIncomplete"] = true.into();
     true
 }
@@ -212,15 +226,25 @@ fn find<'a>(
     None
 }
 
-/// Whether to keep the step item `item` for the typed step `typed` (in
-/// `typed_parts`) on `line`, and the item as it is to be kept.
-fn keep(item: &mut Value, typed: &str, typed_parts: &[Part<'_>], line: &str) -> bool {
+/// How a step Gauge lists fits the typed step.
+enum Fit {
+    /// It holds the typed step, and taking it changes the line.
+    Completes,
+    /// Taking it would leave the line as it is.
+    TypedInFull,
+    /// It does not hold the typed step.
+    Elsewhere,
+}
+
+/// How the step item `item` fits the typed step `typed` (in `typed_parts`)
+/// on `line`; with the item made as it is to be kept when it completes it.
+fn fit(item: &mut Value, typed: &str, typed_parts: &[Part<'_>], line: &str) -> Fit {
     let Some(label) = item["label"].as_str().map(str::to_string) else {
-        return false;
+        return Fit::Elsewhere;
     };
     let listed = parts(&label, Part::listed);
     let Some((start, end, values)) = find(typed_parts, &listed) else {
-        return false;
+        return Fit::Elsewhere;
     };
     let text_of = |parts: &[Part<'_>]| parts.iter().map(|part| part.text()).collect::<String>();
     item["filterText"] = format!(
@@ -230,7 +254,7 @@ fn keep(item: &mut Value, typed: &str, typed_parts: &[Part<'_>], line: &str) -> 
     )
     .into();
     let Some(edit) = item.get_mut("textEdit") else {
-        return true;
+        return Fit::Completes;
     };
     if let Some(inserted) = edit["newText"]
         .as_str()
@@ -245,7 +269,11 @@ fn keep(item: &mut Value, typed: &str, typed_parts: &[Part<'_>], line: &str) -> 
     let unchanged = edit["newText"]
         .as_str()
         .is_some_and(|snippet| Some(plain(snippet).as_str()) == replaced);
-    !unchanged
+    if unchanged {
+        Fit::TypedInFull
+    } else {
+        Fit::Completes
+    }
 }
 
 /// Gauge's snippet `snippet` for a step with the parameters' values in
@@ -350,6 +378,7 @@ mod tests {
                  "The word \"${1:word}\" has \"${0:count}\" vowels.", end),
             item("Step", "A step at top level", "A step at top level", end),
             item("Step", "Pay now \u{2014} or later", "Pay now \u{2014} or later", end),
+            item("Step", "Pay now", "Pay now", end),
         ]}})
     }
 
@@ -477,9 +506,15 @@ mod tests {
     }
 
     #[test]
-    fn an_item_that_would_leave_the_step_as_it_is_goes() {
+    fn a_step_typed_in_full_gets_an_empty_list() {
         let answer = answered("* A step at top level");
         assert_eq!(labels(&answer), Vec::<&str>::new());
+        // Even when a longer step holds it.
+        assert_eq!(
+            labels(&answered("* Pay no")),
+            ["Pay now \u{2014} or later", "Pay now"]
+        );
+        assert_eq!(labels(&answered("* Pay now")), Vec::<&str>::new());
         let answer = answered("* The word \"gauge\" has \"5\" vowels.");
         assert_eq!(labels(&answer), Vec::<&str>::new());
         // A different case is a change.

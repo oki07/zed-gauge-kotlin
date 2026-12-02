@@ -205,8 +205,8 @@ fill; Tab moves to the next one.
 
 A step that is not in the list stays as you typed it: once what you
 typed is in no step, the list is closed, and Enter starts the next step.
-So does Enter after a step typed in full, as a step that would stay as it
-is is not listed. While what you typed is still part of a step, the list
+So does Enter after a step typed in full: the list is then empty, even
+when a longer step holds what you typed. While what you typed is still part of a step, the list
 is open and Enter takes the selected step; press Escape first to keep
 your text.
 
