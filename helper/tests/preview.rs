@@ -1,7 +1,8 @@
 //! The `preview` command as the preview task starts it: Gauge makes the
 //! file's page with Spectacle into the helper's cache folder, and the page is
-//! opened. Gauge and the opening command here are scripts that say how they
-//! were called.
+//! opened; when Gauge lists no Spectacle, the user is told to install it.
+//! Gauge and the opening command here are scripts that say how they were
+//! called.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -10,14 +11,54 @@ use std::process::{Command, Output};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 
-/// A `gauge` that writes the page where Spectacle writes it, from the path
-/// it is given from the project's folder, and says how it was called.
-const GAUGE: &str = "#!/bin/sh\n\
-                     echo \"gauge $* | in $PWD\" > \"$(dirname \"$0\")/gauge-args\"\n\
-                     page=\"$spectacle_out_dir/html/${3%.*}.html\"\n\
-                     mkdir -p \"$(dirname \"$page\")\"\n\
-                     echo \"<h1>page of $3</h1>\" > \"$page\"\n\
-                     echo 'Succesfully converted specs to html'\n";
+/// What `gauge --version --machine-readable` prints when Spectacle is
+/// installed, as Gauge 1.6.38 prints it, and when no plugin is.
+const LISTS_SPECTACLE: &str = r#"{
+    "version": "1.6.38",
+    "commitHash": "",
+    "plugins": [
+        {
+            "name": "html-report",
+            "version": "4.4.6"
+        },
+        {
+            "name": "spectacle",
+            "version": "0.2.4"
+        }
+    ]
+}"#;
+const LISTS_NONE: &str = r#"{
+    "version": "1.6.38",
+    "commitHash": "",
+    "plugins": []
+}"#;
+
+/// What Spectacle does for `gauge docs spectacle <file>`: it writes the page
+/// where Spectacle writes it, from the path it is given from the project's
+/// folder; and the script says how it was called.
+const DOCS: &str = "echo \"gauge $* | in $PWD\" > \"$(dirname \"$0\")/gauge-args\"\n\
+                    page=\"$spectacle_out_dir/html/${3%.*}.html\"\n\
+                    mkdir -p \"$(dirname \"$page\")\"\n\
+                    echo \"<h1>page of $3</h1>\" > \"$page\"\n\
+                    echo 'Succesfully converted specs to html'\n";
+
+/// A `gauge` that prints `version` for `--version --machine-readable` and
+/// runs `docs` for anything else.
+fn gauge(version: &str, docs: &str) -> String {
+    format!(
+        "#!/bin/sh\n\
+         if [ \"$*\" = '--version --machine-readable' ]; then\n\
+         cat <<'EOF'\n{version}\nEOF\n\
+         exit 0\n\
+         fi\n\
+         {docs}"
+    )
+}
+
+/// A Gauge with Spectacle.
+fn with_spectacle() -> String {
+    gauge(LISTS_SPECTACLE, DOCS)
+}
 
 /// What opens a file, on macOS and elsewhere: it keeps what it was given.
 const OPEN: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/opened\"\n";
@@ -88,7 +129,7 @@ fn page_of(dir: &Path, relative: &str) -> PathBuf {
 
 #[test]
 fn gauge_makes_the_page_of_a_specification_from_the_project_s_folder_and_it_is_opened() {
-    let (dir, project) = setup(GAUGE);
+    let (dir, project) = setup(&with_spectacle());
     // The task's file, given in full from another folder of the project.
     let file = project.join("specs/sub dir/a b.spec");
     let output = preview(dir.path(), &project.join("specs"), &file);
@@ -123,7 +164,7 @@ fn gauge_makes_the_page_of_a_specification_from_the_project_s_folder_and_it_is_o
 
 #[test]
 fn the_page_of_a_concept_is_made_and_opened_the_same_way() {
-    let (dir, project) = setup(GAUGE);
+    let (dir, project) = setup(&with_spectacle());
     let output = preview(
         dir.path(),
         &project,
@@ -143,11 +184,50 @@ fn the_page_of_a_concept_is_made_and_opened_the_same_way() {
 
 #[test]
 fn when_gauge_fails_nothing_is_opened_and_the_task_ends_with_its_code() {
-    let (dir, project) = setup(
-        "#!/bin/sh\n\
-         echo 'Plugin spectacle is not installed. To install, run `gauge install spectacle`.'\n\
-         exit 1\n",
+    let (dir, project) = setup(&gauge(
+        LISTS_SPECTACLE,
+        "echo 'Spectacle could not read the file.'\nexit 3\n",
+    ));
+    let output = preview(
+        dir.path(),
+        &project,
+        &project.join("specs/sub dir/a b.spec"),
     );
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(
+        text(&output.stdout),
+        "> gauge docs spectacle 'specs/sub dir/a b.spec'\n\
+         Spectacle could not read the file.\n"
+    );
+    assert!(!dir.path().join("bin/opened").exists());
+}
+
+#[test]
+fn when_gauge_lists_no_spectacle_the_task_ends_by_telling_to_install_it_with_a_task() {
+    let (dir, project) = setup(&gauge(LISTS_NONE, DOCS));
+    let output = preview(
+        dir.path(),
+        &project,
+        &project.join("specs/sub dir/a b.spec"),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "The page was not made: Gauge's Spectacle plugin is not installed. To install it, run \
+         the task \"Gauge: install spectacle\", then preview again.\n"
+    );
+    assert!(!dir.path().join("bin/gauge-args").exists());
+    assert!(!dir.path().join("bin/opened").exists());
+}
+
+#[test]
+fn when_gauge_prints_no_list_of_plugins_gauge_docs_runs_and_says_what_is_wrong() {
+    let (dir, project) = setup(&gauge(
+        "Gauge version: 1.6.38",
+        "echo 'Plugin spectacle is not installed. To install, run `gauge install spectacle`.'\n\
+         exit 1\n",
+    ));
     let output = preview(
         dir.path(),
         &project,
@@ -163,14 +243,33 @@ fn when_gauge_fails_nothing_is_opened_and_the_task_ends_with_its_code() {
 }
 
 #[test]
+fn when_there_is_no_gauge_the_task_says_so() {
+    let (dir, project) = setup(&with_spectacle());
+    fs::remove_file(dir.path().join("bin/gauge")).unwrap();
+    let output = preview(
+        dir.path(),
+        &project,
+        &project.join("specs/sub dir/a b.spec"),
+    );
+    assert_eq!(output.status.code(), Some(127));
+    assert_eq!(text(&output.stdout), "");
+    assert!(
+        text(&output.stderr).starts_with("Gauge was not started: `gauge` could not be run ("),
+        "{}",
+        text(&output.stderr)
+    );
+    assert!(!dir.path().join("bin/opened").exists());
+}
+
+#[test]
 fn a_page_left_from_an_earlier_preview_is_not_opened_when_gauge_makes_none() {
-    let (dir, project) = setup(GAUGE);
+    let (dir, project) = setup(&with_spectacle());
     let file = project.join("specs/sub dir/a b.spec");
     let first = preview(dir.path(), &project, &file);
     assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
     let page = page_of(dir.path(), "specs/sub dir/a b.html");
     fs::remove_file(dir.path().join("bin/opened")).unwrap();
-    script(&dir.path().join("bin/gauge"), "#!/bin/sh\n");
+    script(&dir.path().join("bin/gauge"), &gauge(LISTS_SPECTACLE, ""));
     let output = preview(dir.path(), &project, &file);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
@@ -187,7 +286,7 @@ fn a_page_left_from_an_earlier_preview_is_not_opened_when_gauge_makes_none() {
 
 #[test]
 fn a_file_in_no_gauge_project_is_not_given_to_gauge() {
-    let (dir, project) = setup(GAUGE);
+    let (dir, project) = setup(&with_spectacle());
     fs::remove_file(project.join("manifest.json")).unwrap();
     let file = project.join("specs/sub dir/a b.spec");
     let output = preview(dir.path(), &project, &file);

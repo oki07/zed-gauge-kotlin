@@ -2,16 +2,26 @@
 //! Zed's terminal. `gauge docs spectacle` makes an HTML page of the
 //! specification or concept with Gauge's Spectacle plugin, in a folder of the
 //! user's cache, and the page is opened with the system's command for opening
-//! a file, which opens an HTML file in the default browser.
+//! a file, which opens an HTML file in the default browser. When Gauge
+//! lists no Spectacle among its plugins, the user is told to install it with
+//! the extension's task.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use crate::library;
 use crate::run::{project_holding, word};
+use crate::{library, version};
+
+/// The Gauge plugin that makes the page.
+const SPECTACLE: &str = "spectacle";
+
+/// What the user is told when Gauge lists no Spectacle: the extension's task
+/// "Gauge: install spectacle" installs it.
+const MISSING: &str = "The page was not made: Gauge's Spectacle plugin is not installed. To \
+                       install it, run the task \"Gauge: install spectacle\", then preview again.";
 
 /// Where Spectacle writes its pages, in `html/` below it.
 const OUT_DIR: &str = "spectacle_out_dir";
@@ -59,12 +69,24 @@ pub fn preview(file: &str) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    match spectacle_installed(project) {
+        Ok(Some(false)) => {
+            eprintln!("{MISSING}");
+            return ExitCode::FAILURE;
+        }
+        // Listed, or Gauge printed no list: `gauge docs` says what is wrong.
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("Gauge was not started: `gauge` could not be run ({error}).");
+            return ExitCode::from(127);
+        }
+    }
     println!(
         "> gauge docs spectacle {}",
         word(&relative.to_string_lossy())
     );
     let status = match Command::new("gauge")
-        .args(["docs", "spectacle"])
+        .args(["docs", SPECTACLE])
         .arg(relative)
         .current_dir(project)
         .env(OUT_DIR, &out)
@@ -95,6 +117,18 @@ pub fn preview(file: &str) -> ExitCode {
     let error = Command::new(OPEN).arg(&page).exec();
     eprintln!("The page was not opened: `{OPEN}` could not be run ({error}).");
     ExitCode::from(127)
+}
+
+/// Whether Gauge, asked in `project` as `gauge docs` is, lists Spectacle
+/// among its plugins; `None` when it printed no list.
+fn spectacle_installed(project: &Path) -> io::Result<Option<bool>> {
+    let output = Command::new("gauge")
+        .args(["--version", "--machine-readable"])
+        .current_dir(project)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    Ok(version::lists_plugin(&output.stdout, SPECTACLE).filter(|_| output.status.success()))
 }
 
 /// Where Spectacle writes the page of the file at `relative` from the

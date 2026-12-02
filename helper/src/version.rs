@@ -1,6 +1,6 @@
 //! Which Gauge the helper runs, read once when it starts from
 //! `gauge --version --machine-readable`, and whether this extension
-//! supports it.
+//! supports it; and whether Gauge lists a plugin in that same answer.
 
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -82,6 +82,15 @@ fn read(output: io::Result<Output>) -> Result<String, String> {
         .ok_or_else(|| "what it printed names no version".to_string())
 }
 
+/// Whether what `gauge --version --machine-readable` printed, `printed`,
+/// lists `plugin` among Gauge's installed plugins; `None` when it names no
+/// list of plugins.
+pub fn lists_plugin(printed: &[u8], plugin: &str) -> Option<bool> {
+    let printed = serde_json::from_slice::<Value>(printed).ok()?;
+    let plugins = printed["plugins"].as_array()?;
+    Some(plugins.iter().any(|listed| listed["name"] == plugin))
+}
+
 /// What the user is told when `version` is older than the oldest Gauge this
 /// extension supports; `None` when it is not, or cannot be read.
 pub fn unsupported(version: &str) -> Option<String> {
@@ -141,6 +150,41 @@ mod tests {
     fn a_nightly_build_is_compared_by_its_three_numbers() {
         assert_eq!(unsupported("1.6.38.nightly-2026-01-01"), None);
         assert!(unsupported("0.8.0.nightly-2017-01-01").is_some());
+    }
+
+    #[test]
+    fn a_plugin_is_listed_only_by_its_name_in_gauge_s_list_of_plugins() {
+        let printed = br#"{
+            "version": "1.6.38",
+            "commitHash": "",
+            "plugins": [
+                {"name": "html-report", "version": "4.4.6"},
+                {"name": "spectacle", "version": "0.2.4"}
+            ]
+        }"#;
+        assert_eq!(lists_plugin(printed, "spectacle"), Some(true));
+        assert_eq!(lists_plugin(printed, "html-report"), Some(true));
+        assert_eq!(lists_plugin(printed, "screenshot"), Some(false));
+        assert_eq!(lists_plugin(printed, "4.4.6"), Some(false));
+        let none = br#"{"version": "1.6.38", "commitHash": "", "plugins": []}"#;
+        assert_eq!(lists_plugin(none, "spectacle"), Some(false));
+    }
+
+    #[test]
+    fn no_plugin_is_listed_or_missing_when_gauge_printed_no_list() {
+        for printed in [
+            &b"Gauge version: 1.6.38\nPlugins\n-------\nspectacle (0.2.4)\n"[..],
+            br#"{"version": "1.6.38"}"#,
+            br#"{"version": "1.6.38", "plugins": null}"#,
+            b"",
+        ] {
+            assert_eq!(
+                lists_plugin(printed, "spectacle"),
+                None,
+                "{}",
+                String::from_utf8_lossy(printed)
+            );
+        }
     }
 
     #[test]

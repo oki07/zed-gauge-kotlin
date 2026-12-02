@@ -96,7 +96,9 @@ const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
          `gauge docs spectacle` (Gauge's Spectacle plugin), in the Gauge
          project that holds the file, into the helper's folder in the
          user's cache, and open the page with `open` (`xdg-open` other than
-         on macOS)";
+         on macOS); when `gauge --version --machine-readable` lists no
+         spectacle plugin, say so and that the task \"Gauge: install
+         spectacle\" installs it";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
