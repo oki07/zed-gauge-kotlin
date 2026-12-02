@@ -553,6 +553,53 @@ your shell's value there even when Zed's `terminal.env` setting names
 it. Zed's settings for the language server do not apply
 ([below](#gauges-home)).
 
+### Running with options
+
+Gauge's options for a run, such as an environment or tags, go in a task
+of your own in the project's `.zed/tasks.json`. `zed: open project
+tasks` opens that file, filled with an example task of Zed's when it is
+new. This file runs the scenarios tagged `slow` with the properties of
+`env/staging`:
+
+```json
+[
+  {
+    "label": "Gauge: run slow scenarios on staging",
+    "command": "gauge-kotlin-helper run --tags slow --env staging",
+    "save": "all"
+  }
+]
+```
+
+It can replace Zed's example; to keep the tasks a file has, add the part
+in braces to their list. The task list (`task: spawn`) offers the task
+for every file of the project, beside the extension's entries. What
+follows `run` is given to `gauge run` as it is (`gauge run --help` lists
+every option):
+
+- `--env <name>`: the environment, a folder in `env/` whose properties
+  are laid over those of `env/default`.
+- `--tags <expression>`: only the scenarios whose tags, together with
+  their specification's, match the expression. One with spaces or `&`,
+  `|`, `!` goes in single quotes: `--tags 'slow & !wip'`.
+- `--table-rows <rows>`: only these rows of a specification's data
+  table, such as `2`, `1-3` or `1,3`.
+- `--parallel -n <number>`: the specifications in that many streams at
+  once.
+- After the options, the specifications or folders to run, as paths
+  from the Gauge project's folder (`specs/login.spec`, or
+  `specs/login.spec:12` for the scenario on that line), or the open file:
+  `"command": "gauge-kotlin-helper run --env staging \"$ZED_FILE\""`.
+  With none, Gauge runs the folders that `gauge_specs_dir` names.
+
+Environment variables for the run go in the task's `"env"`, such as
+`"env": {"greeting": "hello"}`; Gauge keeps such a variable over a
+property of the same name.
+
+The task starts in the folder open in Zed. When the Gauge project is a
+folder below it, name that folder in the task's `"cwd"`, such as
+`"cwd": "$ZED_WORKTREE_ROOT/acceptance"`.
+
 ## Where Gauge's tools are found
 
 When Zed opens a project, it starts your login shell in the project
