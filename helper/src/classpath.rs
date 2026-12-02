@@ -1,6 +1,7 @@
 //! The project's classpath, as its build tool gives it to Gauge: Gauge's
 //! Maven plugin (`gauge:classpath`) or its Gradle plugin (`classpath`), run
 //! in the project's folder, through the project's wrapper when it has one.
+//! A run compiles the test sources in the same call ([`build`]).
 //!
 //! Maven is asked without building first, which works for a project of one
 //! module, also while a specification has an error that a `gauge:validate`
@@ -103,37 +104,55 @@ impl Attempt {
     }
 }
 
+/// The program that runs `tool` for the project in `project`: the project's
+/// wrapper when it has one, else the tool on PATH.
+fn program(tool: Tool, project: &Path) -> PathBuf {
+    let (wrapper, installed) = match tool {
+        Tool::Maven => ("mvnw", "mvn"),
+        Tool::Gradle => ("gradlew", "gradle"),
+    };
+    let wrapper = project.join(wrapper);
+    if wrapper.is_file() {
+        wrapper
+    } else {
+        PathBuf::from(installed)
+    }
+}
+
 /// The ways `tool` is asked for the classpath of the project in `project`,
 /// in order, until one gives it.
 pub fn attempts(tool: Tool, project: &Path) -> Vec<Attempt> {
-    let program = |wrapper: &str, installed: &str| {
-        let wrapper = project.join(wrapper);
-        if wrapper.is_file() {
-            wrapper
-        } else {
-            PathBuf::from(installed)
-        }
-    };
+    let program = program(tool, project);
     match tool {
-        Tool::Maven => {
-            let mvn = program("mvnw", "mvn");
-            vec![
-                Attempt {
-                    program: mvn.clone(),
-                    args: &["-q", "gauge:classpath"],
-                },
-                Attempt {
-                    program: mvn,
-                    args: &["-q", "compile", "gauge:classpath"],
-                },
-            ]
-        }
+        Tool::Maven => vec![
+            Attempt {
+                program: program.clone(),
+                args: &["-q", "gauge:classpath"],
+            },
+            Attempt {
+                program,
+                args: &["-q", "compile", "gauge:classpath"],
+            },
+        ],
         // The plugin's `classpath` runs the build, tests included, which
         // Gradle fails when the project has no JUnit tests.
         Tool::Gradle => vec![Attempt {
-            program: program("gradlew", "gradle"),
+            program,
             args: &["-q", "classpath", "-x", "test"],
         }],
+    }
+}
+
+/// How `tool` compiles the test sources of the project in `project` and
+/// then prints their classpath, in one call: what a run does before Gauge
+/// starts.
+pub fn build(tool: Tool, project: &Path) -> Attempt {
+    Attempt {
+        program: program(tool, project),
+        args: match tool {
+            Tool::Maven => &["-q", "test-compile", "gauge:classpath"],
+            Tool::Gradle => &["-q", "testClasses", "classpath", "-x", "test"],
+        },
     }
 }
 
@@ -248,6 +267,21 @@ pub fn entries(printed: &str) -> Vec<PathBuf> {
     entries
 }
 
+/// A line the build tool printed, as the user is shown it. Maven prints some
+/// errors with its `[ERROR] ` in front twice, as in
+/// `[ERROR] [ERROR] Some problems were encountered while processing the POMs:`;
+/// they are shown with it once.
+pub fn tidy(line: &str) -> &str {
+    const ERROR: &str = "[ERROR] ";
+    let mut line = line;
+    while let Some(rest) = line.strip_prefix(ERROR)
+        && rest.starts_with(ERROR)
+    {
+        line = rest;
+    }
+    line
+}
+
 /// The lines of a failed build's output the user is shown: the first ones
 /// that say something.
 fn shown(printed: &str) -> Vec<String> {
@@ -260,7 +294,7 @@ fn shown(printed: &str) -> Vec<String> {
         .map(str::trim_end)
         .filter(|line| !line.trim().is_empty() && line.trim() != "[ERROR]")
         .filter(|line| entries(line).is_empty() && !advice(line))
-        .map(str::to_string)
+        .map(|line| tidy(line).to_string())
         .collect();
     if lines.len() > SHOWN_LINES {
         lines.truncate(SHOWN_LINES);
@@ -312,6 +346,52 @@ mod tests {
             attempts(Tool::Gradle, dir.path())[0].command(),
             "gradle -q classpath -x test"
         );
+    }
+
+    #[test]
+    fn a_run_compiles_the_test_sources_and_reads_the_classpath_in_one_call_through_the_wrapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = |tool| build(tool, dir.path()).command();
+        assert_eq!(command(Tool::Maven), "mvn -q test-compile gauge:classpath");
+        assert_eq!(
+            command(Tool::Gradle),
+            "gradle -q testClasses classpath -x test"
+        );
+        std::fs::write(dir.path().join("mvnw"), "").unwrap();
+        std::fs::write(dir.path().join("gradlew"), "").unwrap();
+        assert_eq!(
+            build(Tool::Maven, dir.path()).program,
+            dir.path().join("mvnw")
+        );
+        assert_eq!(
+            command(Tool::Maven),
+            "./mvnw -q test-compile gauge:classpath"
+        );
+        assert_eq!(
+            command(Tool::Gradle),
+            "./gradlew -q testClasses classpath -x test"
+        );
+    }
+
+    #[test]
+    fn an_error_maven_prints_with_its_prefix_twice_is_shown_with_it_once() {
+        // What `mvn -q gauge:classpath` prints for a pom.xml it cannot parse.
+        let printed = "[ERROR] [ERROR] Some problems were encountered while processing the POMs:\n\
+                       [FATAL] Non-parseable POM /p/pom.xml: expected > to finsh end tag\n \
+                       @ \n\
+                       [ERROR] The build could not read 1 project -> [Help 1]\n";
+        assert_eq!(
+            shown(printed),
+            [
+                "[ERROR] Some problems were encountered while processing the POMs:",
+                "[FATAL] Non-parseable POM /p/pom.xml: expected > to finsh end tag",
+                " @",
+                "[ERROR] The build could not read 1 project -> [Help 1]",
+            ]
+        );
+        assert_eq!(tidy("[ERROR] [ERROR] [ERROR] x"), "[ERROR] x");
+        assert_eq!(tidy("[ERROR] x [ERROR] y"), "[ERROR] x [ERROR] y");
+        assert_eq!(tidy("[ERROR] [ERROR]"), "[ERROR] [ERROR]");
     }
 
     #[test]

@@ -10,6 +10,10 @@
 //! `gauge-kotlin-helper runner` is what that daemon starts as the language
 //! runner of the project: it answers the daemon's questions about step
 //! implementations from the project's Kotlin sources.
+//!
+//! `gauge-kotlin-helper run` is what the extension's run tasks start: it
+//! compiles the project with its build tool and runs `gauge run` with the
+//! classpath that gives.
 
 mod classfile;
 mod classpath;
@@ -25,6 +29,7 @@ mod log;
 mod lsp;
 mod ranges;
 mod router;
+mod run;
 mod runner;
 mod session;
 mod settings;
@@ -48,6 +53,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
        gauge-kotlin-helper runner
+       gauge-kotlin-helper run [<argument>...]
 
   lsp    in a Gauge project (a directory whose manifest.json names the
          project's language, as Gauge requires): run
@@ -69,7 +75,14 @@ const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
 
   runner started by `gauge daemon --lsp` as the runner of the Gauge project
          in GAUGE_PROJECT_ROOT: answers the daemon's questions about step
-         implementations from the project's Kotlin sources";
+         implementations from the project's Kotlin sources
+
+  run    in the Gauge project that holds the working directory: compile its
+         test sources with its build tool (Maven or Gradle, through the
+         project's wrapper when it has one) and take their classpath from
+         it, then run `gauge run <argument>...` in the project's folder
+         with that classpath in gauge_custom_classpath; Gauge is the
+         `gauge` on PATH. When the build fails, Gauge is not started";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -91,6 +104,7 @@ fn main() -> ExitCode {
             }
         }
         ["runner"] => runner::run(),
+        ["run", ..] => run::run(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)

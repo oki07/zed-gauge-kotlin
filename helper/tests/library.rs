@@ -349,7 +349,7 @@ fn a_build_tool_that_fails_is_shown_and_asked_again_when_a_build_file_changes() 
         message.starts_with(&format!(
             "The classpath could not be read, so the steps of the project's libraries are not \
              known: `mvn -q compile gauge:classpath` exited with code 1 in {}.\n```\n\
-             [ERROR] [ERROR] Some problems were encountered while processing the POMs:\n\
+             [ERROR] Some problems were encountered while processing the POMs:\n\
              [FATAL] Non-parseable POM ",
             project.path.display()
         )),
