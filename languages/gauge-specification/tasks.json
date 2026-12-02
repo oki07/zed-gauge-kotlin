@@ -46,10 +46,13 @@
   },
   {
     // The task list. The same specifications in parallel streams, as many
-    // as Gauge chooses: one per processor core, no more than there are
-    // specifications. `tab` on the entry puts the command in the list's
-    // field, where `-n <streams>` added and `alt-enter` run another number.
-    "label": "Gauge: run all specifications in parallel",
+    // as Gauge chooses: one per processor core, fewer when it has fewer
+    // specifications to hand out. `tab` on the entry puts the command in
+    // the list's field, where `-n <streams>` added and `alt-enter` run
+    // another number. The label does not hold the letters of "run all
+    // specifications" in that order, so that typing that entry's label
+    // does not also match this one, which Zed lists first once it has run.
+    "label": "Gauge: run every specification in parallel",
     "command": "gauge-kotlin-helper run --parallel",
     "cwd": "$ZED_DIRNAME",
     "save": "all"
