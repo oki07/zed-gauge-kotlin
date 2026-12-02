@@ -535,6 +535,18 @@ panel, so several files marked there cannot be run together.
 Zed saves every edited file first, so the run reads what the editor
 shows, and runs it as a task in its terminal.
 
+The terminal shows Gauge's output as Gauge prints it, in its colours:
+the specification's heading, each scenario's heading with a ✔ or ✘ for
+each of its steps, and under a step that failed, the step (`Failed
+Step:`), its file and line (`Specification: specs/login.spec:12`), the
+error (`Error Message:`) and the stack trace. When a scenario failed,
+Zed's last line says ``Task `Gauge: run …` finished with exit code: 1``
+and the terminal's tab shows a cross. Cmd-click a file with a line in
+the output, such as `specs/login.spec:12` or, in the stack trace,
+`LoginSteps.kt:23`, to open that file at that line. A stack trace names
+only the file, so with two files of that name in the folder open in Zed,
+Zed opens the first it finds.
+
 For another number of streams, select the parallel entry in the task
 list and press `tab`: its command takes the place of the search text.
 Add `-n` and the number, as in `gauge-kotlin-helper run --parallel -n 2`,
