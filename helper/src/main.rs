@@ -16,6 +16,7 @@ mod classpath;
 mod columns;
 mod completion;
 mod daemon;
+mod folding;
 mod gauge_home;
 mod kotlin;
 mod kotlin_files;

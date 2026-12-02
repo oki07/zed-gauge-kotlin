@@ -803,3 +803,64 @@ fn a_parameter_s_values_reach_the_editor_without_an_empty_one() {
     drop(input);
     assert!(helper.wait().unwrap().success());
 }
+
+#[test]
+fn folding_ranges_are_declared_and_given_by_the_helper_from_the_open_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), COUNTING_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: serde_json::Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    let mut answer = |id: u64| loop {
+        let message: serde_json::Value = serde_json::from_str(&read_frame(&mut output)).unwrap();
+        if message["id"] == id && message.get("method").is_none() {
+            return message;
+        }
+    };
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                            "params": {"capabilities": {}}}),
+    );
+    assert_eq!(
+        answer(1)["result"]["capabilities"],
+        serde_json::json!({"foldingRangeProvider": true})
+    );
+    let uri = format!("file://{}/specs/a.spec", project.display());
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "gauge", "version": 0,
+                         "text": "# A\n\nA comment\n\n## B\n* b\n\n___\n* c\n"}}}),
+    );
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/foldingRange",
+                            "params": {"textDocument": {"uri": uri}}}),
+    );
+    assert_eq!(
+        answer(2)["result"],
+        serde_json::json!([{"startLine": 0, "endLine": 2}, {"startLine": 4, "endLine": 5},
+                           {"startLine": 7, "endLine": 8}])
+    );
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+    let received = fs::read_to_string(project.join("received")).unwrap();
+    assert!(received.contains("textDocument/didOpen"), "{received}");
+    assert!(!received.contains("foldingRange"), "{received}");
+}

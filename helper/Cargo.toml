@@ -16,6 +16,7 @@ tokio-stream = { version = "0.1", features = ["net"] }
 tonic = "0.14"
 tonic-prost = "0.14"
 tree-sitter = "0.25"
+tree-sitter-gauge = { git = "https://github.com/oki07/tree-sitter-gauge", rev = "aab6f03e70804dcbd4c38002b96fa5212485968c" }
 tree-sitter-kotlin-sg = "0.4.1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

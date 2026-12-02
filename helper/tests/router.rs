@@ -347,14 +347,20 @@ fn each_project_below_the_opened_folder_gets_its_own_daemon_in_its_folder() {
         registrations[0]["registerOptions"]["documentSelector"],
         selector
     );
-    assert_eq!(registrations[1]["method"], "workspace/symbol");
+    // The folding ranges its helper gives.
+    assert_eq!(registrations[1]["method"], "textDocument/foldingRange");
+    assert_eq!(
+        registrations[1]["registerOptions"]["documentSelector"],
+        selector
+    );
+    assert_eq!(registrations[2]["method"], "workspace/symbol");
     assert_eq!(editor.answer(5)["result"], "answered in kotlin");
 
     let b = opened.uri("java/specs/b.spec");
     editor.open(&b, "# B");
     let given = editor.registration("textDocument/definition");
     let registrations = given["params"]["registrations"].as_array().unwrap();
-    assert_eq!(registrations.len(), 1, "workspace/symbol is given once");
+    assert_eq!(registrations.len(), 2, "workspace/symbol is given once");
     editor.definition(6, &b);
     assert_eq!(editor.answer(6)["result"], "answered in java");
     editor.definition(7, &a);
@@ -440,6 +446,54 @@ fn each_project_below_the_opened_folder_gets_its_own_daemon_in_its_folder() {
             .all(|message| message["method"] != "workspace/didChangeWatchedFiles")
     );
     assert_eq!(opened.entries(), ["java", "kotlin", "specs"]);
+}
+
+#[test]
+fn a_project_s_helper_gives_the_folding_ranges_of_the_latest_text_itself() {
+    let opened = Opened::new();
+    let project = opened.project("tests");
+    let mut editor = Editor::start(&opened);
+    editor.initialize(&opened);
+    let folding = |id: u64, uri: &str| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/foldingRange",
+               "params": {"textDocument": {"uri": uri}}})
+    };
+    let spec = opened.uri("tests/specs/a.spec");
+    editor.open(&spec, "# A\n* a\n\n## B\n* b\n");
+    editor.registration("textDocument/foldingRange");
+    editor.send(folding(3, &spec));
+    assert_eq!(
+        editor.answer(3)["result"],
+        json!([{"startLine": 0, "endLine": 1}, {"startLine": 3, "endLine": 4}])
+    );
+
+    // A scenario typed and not saved.
+    editor.send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": spec, "version": 1},
+        "contentChanges": [{"text": "# A\n* a\n\n## B\n* b\n\n## C\n* c\n"}]}}),
+    );
+    editor.send(folding(4, &spec));
+    assert_eq!(
+        editor.answer(4)["result"],
+        json!([{"startLine": 0, "endLine": 1}, {"startLine": 3, "endLine": 4},
+               {"startLine": 6, "endLine": 7}])
+    );
+
+    let concept = opened.uri("tests/specs/c.cpt");
+    editor.open(&concept, "# C\n* c\n");
+    editor.send(folding(5, &concept));
+    assert_eq!(
+        editor.answer(5)["result"],
+        json!([{"startLine": 0, "endLine": 1}])
+    );
+    assert!(editor.leave().success());
+    assert!(
+        received(&project)
+            .iter()
+            .all(|message| message["method"] != "textDocument/foldingRange"),
+        "the daemon is not asked"
+    );
 }
 
 #[test]

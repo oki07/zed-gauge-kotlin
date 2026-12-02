@@ -10,8 +10,12 @@
 //! be given as it is to show it: a step's list narrowed, an error as an
 //! empty list, an item with an empty label left out ([`completion`]); and a
 //! diagnostic the daemon ends on line -1, which the editor would refuse
-//! with every other diagnostic of its file ([`ranges`]). The log shows each
-//! as received and as passed on.
+//! with every other diagnostic of its file ([`ranges`]); and the daemon's
+//! answer to `initialize`, which also declares the folding ranges that the
+//! helper gives itself ([`folding`]). The log shows each as received and as
+//! passed on. Requests for folding ranges, and the editor's requests about
+//! a Kotlin document, are answered by the helper and do not reach the
+//! daemon.
 //!
 //! When the daemon stops without the editor having asked it to, the helper
 //! answers the requests it left unanswered with an error, starts it again
@@ -49,6 +53,7 @@ use serde_json::{Value, json};
 use crate::columns;
 use crate::completion;
 use crate::daemon::{self, Daemon, Versions};
+use crate::folding;
 use crate::gauge_home::{self, GaugeHome};
 use crate::kotlin_files::{self, KotlinFiles};
 use crate::library::{self, Told};
@@ -661,8 +666,9 @@ fn from_editor(
 }
 
 /// Handles one of the editor's messages: answers a request about a Kotlin
-/// document itself, and passes anything else to the daemon. Notes what the
-/// message changes in the project's Kotlin files.
+/// document, and one for folding ranges, itself, and passes anything else
+/// to the daemon. Notes what the message changes in the project's Kotlin
+/// files.
 fn from_editor_one(
     shared: &Shared,
     kotlin: &KotlinFiles,
@@ -674,7 +680,12 @@ fn from_editor_one(
         pass_to_daemon(shared, message, log);
         return;
     };
-    match kotlin_files::answer(&value) {
+    let answer = kotlin_files::answer(&value).or_else(|| {
+        folding::answer(&value, |uri| {
+            lock(&shared.state).session.text(uri).map(str::to_string)
+        })
+    });
+    match answer {
         Some(answer) => {
             log.line(&format!("zed -> helper {}", logged(&message.body)));
             if let Err(error) = send(to_editor, &answer, "helper -> zed", log) {
@@ -814,6 +825,18 @@ fn pass_on(
             ));
             return send(output, &answer, "helper -> zed", log);
         }
+    }
+    if let Some(request) = &answered
+        && request.method == "initialize"
+        && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
+        && folding::declare(&mut answer)
+    {
+        log.line(&format!(
+            "gauge -> helper {} (answered in {} ms)",
+            logged(&message.body),
+            request.waited().as_millis()
+        ));
+        return send(output, &answer, "helper -> zed", log);
     }
     if let Some(request) = &answered
         && request.method == "textDocument/definition"

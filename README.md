@@ -404,6 +404,39 @@ Gauge's message is shown at each save. If you have turned
 `format_on_save` on for every language, set it to `"off"` in those two
 places to format Gauge's files only when you ask.
 
+## Folding
+
+A specification folds in three kinds of part: its own part, from its
+heading to its first scenario; each scenario; and its teardown, from the
+`___` line. A concept file folds each concept. The heading (with its
+underline, for an underlined heading) stays in sight, and so do the blank
+lines after the part. Fold with the arrow in the gutter beside the
+heading, which Zed shows while the pointer is over the gutter or the caret
+is on that line, or with `editor: fold` (cmd-alt-[) anywhere in the part.
+A part with nothing but blank lines after its heading does not fold, so a
+specification whose first scenario comes right after its heading has no
+arrow of its own.
+
+Zed (1.30) folds by indentation, which finds nothing to fold in a
+specification, unless a language server gives it folding ranges, and it
+asks for them only where its `document_folding_ranges` setting is on. It
+is off unless you turn it on, so turn it on for Gauge's files in Zed's
+`settings.json`:
+
+```json
+{
+  "languages": {
+    "Gauge Specification": { "document_folding_ranges": "on" },
+    "Gauge Concept": { "document_folding_ranges": "on" }
+  }
+}
+```
+
+The helper gives the ranges, from the text as you type it, saved or not.
+In a file it gives ranges for,
+Zed no longer folds by indentation, as it does with the setting off, for
+example a table indented under its step.
+
 ## Where Gauge's tools are found
 
 When Zed opens a project, it starts your login shell in the project
@@ -713,7 +746,11 @@ and a dark one for example, an entry of its own.
 
 - `extension.toml`, `languages/` and `src/` are the extension, compiled by
   Zed for `wasm32-wasip2`: `cargo build --release --target wasm32-wasip2`.
-- `helper/` is the helper: `cd helper && cargo test`. Gauge's protocol
+- `helper/` is the helper: `cd helper && cargo test`, with
+  `CARGO_NET_GIT_FETCH_WITH_CLI=true` so that Cargo can fetch
+  tree-sitter-gauge, whose grammars the helper reads for folding ranges,
+  at the revision `helper/Cargo.toml` names (keep it the one
+  `extension.toml` names). Gauge's protocol
   between its daemon and a language runner is generated at build time
   from `helper/proto/`, copied from
   [gauge-proto](https://github.com/getgauge/gauge-proto) (Apache License

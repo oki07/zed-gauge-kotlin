@@ -63,6 +63,11 @@ impl Request {
 }
 
 impl Session {
+    /// The latest text of a document the editor has open.
+    pub fn text(&self, uri: &str) -> Option<&str> {
+        self.documents.get(uri)?.text.as_str()
+    }
+
     /// Takes note of a message from the editor on its way to the daemon.
     /// Gives the message as the daemon is to get it when that is not as the
     /// editor sent it: a completion with its column counted as Gauge counts

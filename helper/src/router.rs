@@ -48,7 +48,8 @@ const REGISTER_ID: &str = "gauge-kotlin-helper:register";
 const MANIFEST_WATCHER_ID: &str = "gauge-kotlin-helper:manifest.json";
 
 /// The daemon's features that are given to Zed for the documents of its
-/// project: each capability with the request Zed then sends.
+/// project, with the folding ranges its helper adds to them: each
+/// capability with the request Zed then sends.
 const FEATURES: &[(&str, &str)] = &[
     ("completionProvider", "textDocument/completion"),
     ("definitionProvider", "textDocument/definition"),
@@ -57,6 +58,7 @@ const FEATURES: &[(&str, &str)] = &[
     ("codeLensProvider", "textDocument/codeLens"),
     ("documentFormattingProvider", "textDocument/formatting"),
     ("renameProvider", "textDocument/rename"),
+    ("foldingRangeProvider", "textDocument/foldingRange"),
 ];
 
 /// How Zed is to send documents: whole, as the daemon asks for them. The

@@ -269,6 +269,7 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "tree-sitter",
+ "tree-sitter-gauge",
  "tree-sitter-kotlin-sg",
  "zip",
 ]
@@ -1227,6 +1228,15 @@ dependencies = [
  "regex-syntax",
  "serde_json",
  "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-gauge"
+version = "0.1.0"
+source = "git+https://github.com/oki07/tree-sitter-gauge?rev=aab6f03e70804dcbd4c38002b96fa5212485968c#aab6f03e70804dcbd4c38002b96fa5212485968c"
+dependencies = [
+ "cc",
  "tree-sitter-language",
 ]
 
