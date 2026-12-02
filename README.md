@@ -432,8 +432,9 @@ is off unless you turn it on, so turn it on for Gauge's files in Zed's
 }
 ```
 
-The helper gives the ranges, from the text as you type it, saved or not.
-In a file it gives ranges for,
+The helper gives the ranges, from the text as you type it, saved or not,
+when Zed asks for them, which it does not always do when a file opens
+([Known limits](#known-limits)). In a file it gives ranges for,
 Zed no longer folds by indentation, as it does with the setting off, for
 example a table indented under its step.
 
@@ -735,6 +736,12 @@ and a dark one for example, an entry of its own.
   daemon of the one you opened.
 - Deleting `manifest.json` while Zed is open leaves the daemon running
   until you close the project.
+- Zed (1.30) asks for a file's folding ranges when the file changes,
+  but often not when it only opens: the first specification and the
+  first concept file opened in a project folder get their arrows at once,
+  a file opened after them, and every file when you opened a folder above
+  the Gauge project, only once you edit it. Typing a character and
+  deleting it is enough.
 
 - With `allow_multiline_step = true` in a project's
   `env/default/default.properties`, Gauge reads the lines that follow a
