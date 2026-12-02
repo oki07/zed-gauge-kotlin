@@ -20,18 +20,37 @@ brackets = [
 ]
 
 # Inside the quotes of a step's value (the scope overrides.scm names
-# string), a space also counts as part of the word, as in the strings of
-# Zed's JSON: the values Gauge offers there are filtered by all that was
-# typed after the opening quote, and the list stays open across a space.
-# This replaces the characters above, so the colon is named again.
+# string), a space and every other printable ASCII character but the quote
+# also count as part of the word, as in the strings of Zed's JSON: the
+# values Gauge offers there are filtered by all that was typed after the
+# opening quote, such as "/baskets/${id}" or "a.b@example.test", and the
+# list stays open across a space or a symbol. This replaces the characters
+# above, so the colon is named again. The same holds in a value that is
+# not closed yet (the scope value), as when a quote is typed in front of a
+# word.
 [overrides.string]
-completion_query_characters = [":", " "]
+completion_query_characters = [
+    " ", "!", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".",
+    "/", ":", ";", "<", "=", ">", "?", "@", "[", "\\", "]", "^", "`", "{",
+    "|", "}", "~",
+]
+
+[overrides.value]
+completion_query_characters = [
+    " ", "!", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".",
+    "/", ":", ";", "<", "=", ">", "?", "@", "[", "\\", "]", "^", "`", "{",
+    "|", "}", "~",
+]
 
 # Inside the angle brackets of a step's parameter (the scope overrides.scm
-# names parameter), a space counts as part of the word too: the names
-# Gauge offers there, such as a table's column headers, are filtered by
-# all that was typed after the opening bracket, and the list stays open
-# across a space in a name such as <first name>. The colon is named
-# again here for the same reason as above.
+# names parameter), the same characters count as part of the word, the
+# quote included and the angle brackets left out: the names Gauge offers
+# there, such as a table's column headers, are filtered by all that was
+# typed after the opening bracket, and the list stays open across a space
+# in a name such as <first name>.
 [overrides.parameter]
-completion_query_characters = [":", " "]
+completion_query_characters = [
+    " ", "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-",
+    ".", "/", ":", ";", "=", "?", "@", "[", "\\", "]", "^", "`", "{", "|",
+    "}", "~",
+]

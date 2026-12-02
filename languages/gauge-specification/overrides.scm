@@ -23,9 +23,10 @@
 ] @text.inclusive
 
 ; In a step's closed static parameter a quote is text, and an angle bracket
-; still pairs for a value such as "<b>". An unclosed one is no scope, so
-; that a quote typed at its end is read as its closing quote. config.toml
-; also makes a space part of the word that completion filters by here.
+; still pairs for a value such as "<b>". An unclosed one is no such scope,
+; so that a quote typed at its end is read as its closing quote. config.toml
+; also makes a space and every printable ASCII character but the quote part
+; of the word that completion filters by here.
 (step
   (static_parameter
     "\""
@@ -36,8 +37,21 @@
     "\""
     "\"") @string)
 
+; A step's value that is not closed, as when a quote is typed in front of a
+; word, runs to the end of the line. It is a scope only for the word that
+; completion filters by (config.toml): the quote and the angle bracket pair
+; in it as they do outside a value.
+((step
+  (static_parameter) @value)
+  (#not-match? @value "\"$"))
+
+((ignored_step
+  (static_parameter) @value)
+  (#not-match? @value "\"$"))
+
 ; In a step's parameter neither a quote nor an angle bracket pairs, and
-; config.toml makes a space part of the word that completion filters by.
+; config.toml makes a space and every printable ASCII character but the
+; angle brackets part of the word that completion filters by.
 (step
   (dynamic_parameter) @parameter)
 
