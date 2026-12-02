@@ -230,9 +230,10 @@ with an error that says so, and nothing is changed.
 
 ## Files with errors
 
-Gauge checks every specification and concept when the project opens, and
-again when one changes, in Zed or on disk, so a file does not have to be
-open to be marked. Zed's project panel puts a red cross on the icon of a
+Zed starts Gauge when the first specification or concept of the project
+is opened. Gauge then checks every specification and concept, and checks
+again when one changes, in Zed or on disk, so the others do not have to
+be open to be marked. Zed's project panel puts a red cross on the icon of a
 file with an error, a yellow triangle on that of a file with only
 warnings (such as a Kotlin file with a step text that cannot be read),
 and on a folder a dot in the colour of the worst file inside it. Zed's
