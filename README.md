@@ -174,15 +174,16 @@ specification uses is not marked. Renaming a step does not change Kotlin
 files yet: Gauge's rename stops with an error that says so, and nothing
 is changed.
 
-A step with no text, such as the `* ` that Enter starts after a step, is
-underlined with Gauge's error "Step should not be blank". While a
-specification holds one, Gauge does not look up the implementations of
+While a specification holds an error that Gauge finds when it reads the
+file, such as a step with no text, a scenario with no step yet or an
+error in a table's header, Gauge does not look up the implementations of
 its steps: its undefined steps, and those of the concepts that only it
-uses, lose their underline until the step has text or the line is gone
-(Enter on a bare `* ` removes it). In a concept that a specification
-uses, Gauge also reports the empty step as having no implementation, and
-Zed's hover and status bar show that message; the diagnostics view lists
-both.
+uses, lose their underline until the error is fixed. A step with no text,
+such as the `* ` that Enter starts after a step, is underlined with
+Gauge's error "Step should not be blank"; Enter on a bare `* ` removes
+it. In a concept that a specification uses, Gauge also reports the empty
+step as having no implementation, and Zed's hover and status bar show
+that message; the diagnostics view lists both.
 
 Step texts may hold any characters, such as Japanese, symbols or emoji,
 and are found, completed and underlined as English ones are. A step and
@@ -207,14 +208,28 @@ nothing to give, so these come from Zed's Kotlin extension alone.
 Completion in a step lists the steps and concepts of the project: Kotlin
 steps with each of their aliases, steps of libraries
 ([below](#steps-from-libraries)) and the steps the specifications use,
-each marked Step or Concept, with its parameters as `<name>`. The list
-opens as you type the words of a step, and holds the steps whose text
-holds what you typed after the `*`, anywhere in it and whatever the case
-of its letters; a value typed in quotes stands for any parameter, so
-`* The word "gauge" h` finds `The word <word> has <count> vowels.`.
-Taking one, with Enter or Tab, puts its text in place of what you typed,
-keeps the values you typed, and selects the first parameter still to
-fill; Tab moves to the next one.
+each marked Step or Concept. Each parameter is shown in angle brackets
+by the value a specification gives it, such as `<aeiou>` for `"aeiou"`,
+or by its name in the `@Step` text when no specification uses the step.
+The list opens as you type the words of a step, and holds the steps whose
+text holds what you typed after the `*`, anywhere in it and whatever the
+case of its letters; a value typed in quotes stands for any parameter, so
+`* The word "gauge" h` finds `The word <word> has <count> vowels.`. Taking
+one, with Enter or Tab, puts its text in place of what you typed, keeps
+the values you typed, and selects the first parameter still to fill; Tab
+moves to the next one. After the last one, Tab indents the step, as Zed
+indents a list item; `editor: format` takes the indent out again. A step
+whose last parameter is a table is put in with `"table"` in its place:
+delete it, quotes included, and write the table on the lines under the
+step.
+
+With the caret in the middle of a step, the list holds only the steps
+that also hold what follows the caret, further on, so taking one keeps
+all that is on the line, the values after the caret included: with the
+caret in front of `word` in `* Remember word "gauge"`, typing `t` lists
+the step Remember the word, and Enter gives `* Remember the word
+"gauge"`. While what follows the caret is in no step, as in the middle
+of a typo fix, the list stays closed.
 
 A step that is not in the list stays as you typed it: once what you
 typed is in no step, the list is closed, and Enter starts the next step.
@@ -235,10 +250,16 @@ does not get the key: run the command from the command palette, or give
 Inside the quotes of a step's parameter, completion lists the values that
 the steps of the same file already have in quotes, each marked `static`.
 Typing the opening quote opens the list, and what you type after it,
-spaces included, narrows it. Taking a value, with Enter or Tab, puts it
-between the quotes, with the caret after the closing one. Inside a value
-already there, open the list with `editor: show completions` (see
-[above](#completing-a-step)); the value taken replaces the whole of it.
+spaces and symbols included, narrows it to the values that have its
+characters in the same order, whatever their case: `/baskets/$` keeps
+`/baskets/${basket}` and leaves out `/baskets`. When no value is left,
+the list closes and Enter does what it does without one. Taking a value,
+with Enter or Tab, puts it between the quotes, with the caret after the
+closing one. Inside a value already there, open the list with `editor:
+show completions` (see [above](#completing-a-step)); it is narrowed by the
+part of the value before the caret, and the value taken replaces the
+whole of it. A quote typed in front of a word gets no closing one; a
+value taken there is put in with its closing quote, in front of the word.
 
 Gauge reads the values from the file as last saved: a value typed since
 is listed once the file is saved. Values of other files and of table
@@ -252,10 +273,13 @@ are the column headers of the data table under the specification heading
 and the names the file's steps already have in angle brackets; in a
 concept file, the names in angle brackets of the file's concept headings
 and steps. Typing `<` gives `<>` with the caret inside and opens the list,
-and what you type after it, spaces included, narrows it. Taking a name,
-with Enter or Tab, puts it between the brackets, with the caret after the
-closing one. Inside a name already there, open the list with `editor:
-show completions`; the name taken replaces the whole of it.
+and what you type after it, spaces and symbols included, narrows it as it
+narrows values. Taking a name, with Enter or Tab, puts it between the
+brackets, with the caret after the closing one. Inside a name already
+there, open the list with `editor: show completions`; it is narrowed by
+the part of the name before the caret, and the name taken replaces the
+whole of it. A `<` typed in front of a word gets no `>`; a name taken
+there is put in with its `>`, in front of the word.
 
 Gauge reads the names from the file as last saved: a column or a concept
 parameter added since is listed once the file is saved. The names are
@@ -272,10 +296,15 @@ a tag. A space closes it; type the first letters of a tag to open it
 again, narrowed, or open it with `editor: show completions` (see
 [above](#completing-a-step)). Taking a tag, with Enter or Tab, puts it
 after the colon or the comma with one space before it, as in `Tags:
-smoke, slow`. A tag typed in full closes the list, so Enter at the end
-of `Tags: smoke` starts a new line. While the list is open, right after
-the colon or a comma, Enter takes the selected tag; press Escape first
-to start a new line, for example to continue the tags on the next one.
+smoke, slow`. Taken with text after the caret, a tag replaces that text
+only when the tag ends with it, as `smoke` does at `smo|ke`; otherwise it
+is put at the caret and the text stays. In front of a tag with a comma
+after it, Gauge then puts a comma between the two; in front of the
+line's last tag, type the comma yourself. A tag typed in full at the
+end of the line closes the list, so Enter at the end of `Tags: smoke`
+starts a new line. While the list is open, right after the colon or a
+comma, Enter takes the selected tag; press Escape first to start a new
+line, for example to continue the tags on the next one.
 
 Gauge reads the tags from the files as last saved: a tag typed since is
 listed once its file is saved. The list holds every tag of the project,
@@ -613,7 +642,9 @@ snippet. A value in quotes that starts with a colon does, while what you
 have typed of it matches a snippet's name (`":t` matches `:table:1`):
 Enter or Tab would then put the snippet inside the quotes. The first
 placeholder is selected, so typing replaces it; Tab moves to the next
-one, and after the last one to the end of the snippet.
+one, and after the last one to the end of the snippet. While a list of
+steps is open in a placeholder, Tab takes the selected step instead:
+press Escape first to move on.
 
 To start a new specification or concept file, select the `specs` folder in
 the project panel, choose New File, give the file a `.spec` or `.cpt`
@@ -754,6 +785,12 @@ and a dark one for example, an entry of its own.
   not always when it only opens, so a file you have just opened may show
   no fold arrows until you edit it. Typing a character and deleting it is
   enough.
+
+- When the runner that the helper gives Gauge is killed, Gauge does not
+  start it again, and steps are no longer found until you run `editor:
+  restart language server`.
+- Once Zed's message that Gauge stopped has closed, nothing on screen
+  says that it is stopped: the underlines it gave stay as they were.
 
 - With `allow_multiline_step = true` in a project's
   `env/default/default.properties`, Gauge reads the lines that follow a
