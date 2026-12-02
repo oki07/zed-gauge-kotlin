@@ -482,6 +482,47 @@ when Zed asks for them, which it does not always do when a file opens
 Zed no longer folds by indentation, as it does with the setting off, for
 example a table indented under its step.
 
+## Running specifications
+
+The run button in the gutter beside a specification's heading runs that
+specification. The same run is in the task list (`task: spawn`) while a
+specification is open, as "Gauge: run" and the file's path, and
+`editor: spawn nearest task` starts it with the caret in the
+specification. Zed saves every edited file first, so the run reads what
+the editor shows, and runs it as a task in its terminal.
+
+Gauge's Java runner compiles only Java sources and does not see the
+classes your build tool compiles, so a plain `gauge run` skips every
+Kotlin step. Each run therefore goes through the helper,
+`gauge-kotlin-helper run <arguments>`, which works in the folder of the
+Gauge project's `manifest.json`, the nearest one above the file, also
+when the folder open in Zed holds more than the project. There it:
+
+1. Compiles the test sources and prints their classpath, with the
+   project's build tool and Gauge's plugin for it, through the project's
+   wrapper (`mvnw`, `gradlew`) when it has one:
+   - Maven (`pom.xml`): `mvn -q test-compile gauge:classpath`
+   - Gradle (`build.gradle`, `build.gradle.kts`):
+     `gradle -q testClasses classpath -x test`
+
+   The terminal shows the command and what the build tool prints, such
+   as warnings, except the classpath itself. When the build fails, as it
+   does on a compile error in a Kotlin file, the terminal shows the build
+   tool's errors and says that Gauge was not started. A Maven build that
+   validates the specifications (`gauge:validate` bound to the build)
+   fails too while a specification has an error, as `mvn test` does.
+2. Runs `gauge run <arguments>`, shown in the terminal, with that
+   classpath in the environment variable `gauge_custom_classpath`, where
+   Gauge's Java runner takes it from. The task ends with Gauge's own
+   result and exit code.
+
+A project with neither a `pom.xml` nor a Gradle build file is not built,
+and `gauge run` runs alone.
+
+The run takes `gauge-kotlin-helper`, `gauge`, the build tool and
+`GAUGE_HOME` from the environment of Zed's terminal, not from Zed's
+settings for the language server ([below](#gauges-home)).
+
 ## Where Gauge's tools are found
 
 When Zed opens a project, it starts your login shell in the project

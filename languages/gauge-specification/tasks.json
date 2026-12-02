@@ -1,0 +1,16 @@
+// Every run goes through `gauge-kotlin-helper run`, which finds the Gauge
+// project from the folder the task starts in, builds it with its build
+// tool and runs `gauge run` there with the arguments given here.
+[
+  {
+    // The button on the specification's heading (runnables.scm), and the
+    // task list while a specification is open. Edited files are saved first,
+    // so that the run reads what the editor shows.
+    "label": "Gauge: run $ZED_RELATIVE_FILE",
+    "command": "gauge-kotlin-helper",
+    "args": ["run", "\"$ZED_FILE\""],
+    "cwd": "$ZED_DIRNAME",
+    "save": "all",
+    "tags": ["gauge-spec"]
+  }
+]
