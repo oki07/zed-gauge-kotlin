@@ -729,3 +729,77 @@ fn a_step_completion_is_narrowed_to_the_whole_typed_step_and_an_error_to_an_empt
         "{log}"
     );
 }
+
+#[test]
+fn a_parameter_s_values_reach_the_editor_without_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    // As Gauge lists the values of a file inside the quotes that start at
+    // column 21 of `* Remember the word ""`, one of them from a step saved
+    // with `""`.
+    let value = |label: &str| {
+        serde_json::json!({"label": label, "kind": 6, "detail": "static",
+                           "filterText": format!("{label}\""), "insertTextFormat": 1,
+                           "textEdit": {"newText": format!("{label}\""),
+                           "range": {"start": {"line": 4, "character": 21},
+                                     "end": {"line": 4, "character": 22}}}})
+    };
+    let listed = |labels: &[&str]| {
+        serde_json::json!({"jsonrpc": "2.0", "id": "ID", "result": {"isIncomplete": false,
+                           "items": labels.iter().map(|label| value(label)).collect::<Vec<_>>()}})
+    };
+    let listed_by_gauge = listed(&["gauge", "", "snap"])
+        .to_string()
+        .replace("\"ID\"", "ID");
+    fs::write(project.join("listed.json"), listed_by_gauge).unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), LISTING_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: serde_json::Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    let mut answer = |id: u64| loop {
+        let message: serde_json::Value = serde_json::from_str(&read_frame(&mut output)).unwrap();
+        if message["id"] == id && message.get("method").is_none() {
+            return message;
+        }
+    };
+    let uri = format!("file://{}/specs/a.spec", project.display());
+
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                            "params": {"capabilities": {}}}),
+    );
+    answer(0);
+    send(serde_json::json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    let text = "# A\n\n## B\n\n* Remember the word \"\"\n";
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "gauge specification", "version": 0, "text": text}}}),
+    );
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/completion",
+                            "params": {"textDocument": {"uri": uri},
+                                       "position": {"line": 4, "character": 21}}}),
+    );
+    let mut expected = listed(&["gauge", "snap"]);
+    expected["id"] = 1.into();
+    assert_eq!(answer(1), expected);
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+}

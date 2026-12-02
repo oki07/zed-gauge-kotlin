@@ -1,4 +1,4 @@
-//! Step completion as Zed is to show it.
+//! Completion as Zed is to show it, above all in a step.
 //!
 //! In a step, Gauge answers a completion with every step and concept of the
 //! project, each as a snippet that replaces the whole step typed so far, and
@@ -30,6 +30,12 @@
 //! read the typed step ("Unable to parse text entered", for a `{` in it);
 //! Zed takes an error as no answer and offers the words of the document
 //! instead, and Enter would accept one.
+//!
+//! In any list, an item with an empty label is dropped. Inside the quotes
+//! of a parameter Gauge lists the values the file's steps use, and a step
+//! saved with `""` gives one: Zed shows it as a blank row at the top of the
+//! list, selected, so that Enter takes it. The Gauge plugin for IntelliJ
+//! skips empty values too.
 //!
 //! The typed step is read as far as matching needs: a value in quotes, with
 //! `\` keeping a quote in it, or a name in angle brackets. What the step
@@ -68,7 +74,7 @@ pub fn asked<'a>(request: &Value, text_of: impl FnOnce(&str) -> Option<&'a str>)
 /// Gives Gauge's answer `answer` to the completion asked at `asked` as Zed
 /// is to show it (see the module's documentation). False when it is left
 /// as it is: a list that is not of steps, such as one of a parameter's
-/// values or of tags.
+/// values or of tags, with no item whose label is empty.
 pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
     if answer.get("error").is_some() {
         if let Some(message) = answer.as_object_mut() {
@@ -83,12 +89,15 @@ pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
     let Some(Value::Array(items)) = list.get_mut("items") else {
         return false;
     };
+    let listed = items.len();
+    items.retain(|item| item["label"] != "");
+    let blank = items.len() != listed;
     let steps = !items.is_empty()
         && items
             .iter()
             .all(|item| matches!(item["detail"].as_str(), Some("Step" | "Concept")));
     if !steps {
-        return false;
+        return blank;
     }
     let typed = typed_step(&asked.line.text, asked.caret);
     let typed_parts = parts(&typed, Part::typed);
@@ -567,6 +576,51 @@ mod tests {
             assert!(!super::answer(&mut given, &asked));
             assert_eq!(given, answer);
         }
+    }
+
+    /// A value as Gauge lists it inside the quotes of a parameter that
+    /// starts at column 12.
+    fn value(label: &str) -> Value {
+        json!({"label": label, "kind": 6, "detail": "static", "filterText": format!("{label}\""),
+               "textEdit": {"range": {"start": {"line": 4, "character": 12},
+                                      "end": {"line": 4, "character": 13}},
+                            "newText": format!("{label}\"")},
+               "insertTextFormat": 1})
+    }
+
+    #[test]
+    fn an_empty_value_is_dropped_and_the_others_are_left_as_they_are() {
+        let asked = line("* The word \"");
+        let mut answer = json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
+                                "items": [value("gauge"), value(""), value("snap")]}});
+        assert!(super::answer(&mut answer, &asked));
+        assert_eq!(
+            answer,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
+                   "items": [value("gauge"), value("snap")]}})
+        );
+
+        let mut answer = json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
+                                "items": [value("")]}});
+        assert!(super::answer(&mut answer, &asked));
+        assert_eq!(
+            answer,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false, "items": []}})
+        );
+    }
+
+    #[test]
+    fn a_step_with_an_empty_label_is_dropped() {
+        let asked = line("* ");
+        let mut answer = listed(2);
+        let mut expected = answer.clone();
+        expected["result"]["isIncomplete"] = true.into();
+        answer["result"]["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(item("Step", "", "", 2));
+        assert!(super::answer(&mut answer, &asked));
+        assert_eq!(answer, expected);
     }
 
     #[test]
