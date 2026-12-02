@@ -2,15 +2,17 @@
 //! after the last one stopped can be brought to where the editor left it:
 //! the editor's `initialize` and `initialized`, and every open document with
 //! its latest text. Also the editor's requests that the daemon has not
-//! answered yet, since when they wait, and for a completion, the line it is
-//! on, whose columns Gauge counts in another way (see [`columns`]).
+//! answered yet, since when they wait, and for a completion, where it was
+//! asked: the line, whose columns Gauge counts in another way (see
+//! [`columns`]), and the step typed on it (see [`completion`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::columns::{self, Line};
+use crate::columns;
+use crate::completion::{self, Asked};
 
 /// The id of the `initialize` request the helper sends to a daemon it has
 /// started again. The editor's ids are its own; a string with the helper's
@@ -50,9 +52,8 @@ pub struct Request {
     id: Value,
     pub method: String,
     sent: Instant,
-    /// For a completion on a line where Gauge counts columns otherwise
-    /// than the editor, that line.
-    pub line: Option<Line>,
+    /// For a completion, where the editor asked for it.
+    pub completion: Option<Asked>,
 }
 
 impl Request {
@@ -71,14 +72,13 @@ impl Session {
         let method = message.get("method").and_then(Value::as_str)?;
         let mut for_daemon = None;
         if let Some(id) = message.get("id") {
-            let mut line = None;
+            let mut asked = None;
             if method == "textDocument/completion"
-                && let Some((request, on)) = columns::completion_request(&message, |uri| {
-                    self.documents.get(uri)?.text.as_str()
-                })
+                && let Some(at) =
+                    completion::asked(&message, |uri| self.documents.get(uri)?.text.as_str())
             {
-                for_daemon = Some(request);
-                line = Some(on);
+                for_daemon = columns::completion_request(&message, &at.line);
+                asked = Some(at);
             }
             self.pending.insert(
                 id.to_string(),
@@ -86,7 +86,7 @@ impl Session {
                     id: id.clone(),
                     method: method.to_string(),
                     sent: Instant::now(),
-                    line,
+                    completion: asked,
                 },
             );
         }
@@ -212,6 +212,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::columns::Line;
 
     fn send(session: &mut Session, message: Value) {
         session.note_from_editor(message.to_string().as_bytes());
@@ -424,10 +425,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            request.line,
-            Some(Line {
-                number: 2,
-                text: line.to_string()
+            request.completion,
+            Some(Asked {
+                line: Line {
+                    number: 2,
+                    text: line.to_string()
+                },
+                caret: 4
             })
         );
 
@@ -439,7 +443,31 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 6, "result": {"items": []}}),
         )
         .unwrap();
-        assert_eq!(request.line, None);
+        assert_eq!(
+            request.completion,
+            Some(Asked {
+                line: Line {
+                    number: 3,
+                    text: "* b".to_string()
+                },
+                caret: 3
+            })
+        );
+
+        // In a document the editor has not opened, where it asked is not
+        // known.
+        let mut unknown = completion(7, 0, 1);
+        unknown["params"]["textDocument"]["uri"] = json!("file:///p/b.spec");
+        assert_eq!(
+            session.note_from_editor(unknown.to_string().as_bytes()),
+            None
+        );
+        let request = answer(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"items": []}}),
+        )
+        .unwrap();
+        assert_eq!(request.completion, None);
     }
 
     #[test]

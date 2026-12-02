@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::columns;
+use crate::completion;
 use crate::daemon::{self, Daemon, Versions};
 use crate::gauge_home::{self, GaugeHome};
 use crate::kotlin_files::{self, KotlinFiles};
@@ -795,16 +796,21 @@ fn pass_on(
 ) -> io::Result<()> {
     let answered = lock(&shared.state).session.note_from_daemon(&message.body);
     if let Some(request) = &answered
-        && let Some(line) = &request.line
+        && let Some(asked) = &request.completion
         && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
     {
-        log.line(&format!(
-            "gauge -> helper {} (answered in {} ms)",
-            logged(&message.body),
-            request.waited().as_millis()
-        ));
-        columns::completion_answer(&mut answer, line);
-        return send(output, &answer, "helper -> zed", log);
+        let in_bytes = !asked.line.text.is_ascii();
+        if in_bytes {
+            columns::completion_answer(&mut answer, &asked.line);
+        }
+        if completion::answer(&mut answer, asked) || in_bytes {
+            log.line(&format!(
+                "gauge -> helper {} (answered in {} ms)",
+                logged(&message.body),
+                request.waited().as_millis()
+            ));
+            return send(output, &answer, "helper -> zed", log);
+        }
     }
     if let Some(request) = &answered
         && request.method == "textDocument/definition"

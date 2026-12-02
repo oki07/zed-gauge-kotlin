@@ -189,6 +189,34 @@ Zed asks the helper about Kotlin files as it asks about specifications
 (completion, code actions, formatting); the helper answers that it has
 nothing to give, so these come from Zed's Kotlin extension alone.
 
+### Completing a step
+
+Completion in a step lists the steps and concepts of the project: Kotlin
+steps with each of their aliases, steps of libraries
+([below](#steps-from-libraries)) and the steps the specifications use,
+each marked Step or Concept, with its parameters as `<name>`. The list
+opens as you type the words of a step, and holds the steps whose text
+holds what you typed after the `*`, anywhere in it and whatever the case
+of its letters; a value typed in quotes stands for any parameter, so
+`* The word "gauge" h` finds `The word <word> has <count> vowels.`.
+Taking one, with Enter or Tab, puts its text in place of what you typed,
+keeps the values you typed, and selects the first parameter still to
+fill; Tab moves to the next one.
+
+A step that is not in the list stays as you typed it: once what you
+typed is in no step, the list is closed, and Enter starts the next step.
+So does Enter after a step typed in full, as a step that would stay as it
+is is not listed. While what you typed is still part of a step, the list
+is open and Enter takes the selected step; press Escape first to keep
+your text.
+
+On a step with no text yet, `* `, open the list with `editor: show
+completions` (ctrl-space), or type the `*` and take a step from the list
+that opens then. On macOS ctrl-space selects the previous input source
+when more than one is turned on; run the command from the command
+palette then, or give `editor::ShowCompletions` another key in Zed's
+keymap.
+
 ### Steps from libraries
 
 Steps whose `@Step` method is in a library, a JAR on the project's
@@ -460,7 +488,10 @@ out of git). Each line holds the time in UTC, the helper's process id, and
 an event or a message with its direction: `zed -> gauge` or
 `gauge -> zed`, and `helper -> gauge`, `gauge -> helper` and
 `helper -> zed` for what the helper sends itself or changes: when it
-starts the daemon again; for a completion on a line with characters
+starts the daemon again; for a completion in a step, which it narrows to
+the steps that hold what you typed ([above](#completing-a-step)), and
+for an error answer to a completion, which it gives Zed as an empty list;
+for a completion on a line with characters
 outside ASCII, where Gauge counts a column in bytes and Zed in UTF-16
 code units, so the helper gives each the columns in its own count; and
 for a diagnostic Gauge ends on line -1, which Zed would refuse together

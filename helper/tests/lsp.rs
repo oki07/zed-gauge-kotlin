@@ -581,3 +581,151 @@ fn a_completion_on_a_line_outside_ascii_is_counted_as_each_side_counts() {
     drop(input);
     assert!(helper.wait().unwrap().success());
 }
+
+/// `gauge daemon --lsp`, standing in, as Gauge answers a completion in a
+/// step: it answers initialize, a completion on line 5 with Gauge's error
+/// for a step it cannot read, and any other completion with the list in the
+/// project's `listed.json`, its `ID` and `AT` (the column asked at) filled
+/// in.
+const LISTING_GAUGE: &str = r#"#!/bin/sh
+[ "$1" = --version ] && exit 0
+answer() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"
+}
+length=0
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  case "$line" in
+    Content-Length:*) length=${line#Content-Length: } ;;
+    "")
+      body=$(dd bs=1 count="$length" 2>/dev/null)
+      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":([0-9]+).*/\1/p')
+      at=$(printf '%s' "$body" | sed -n -E 's/.*"character":([0-9]+).*/\1/p')
+      case "$body" in
+        *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
+        *'"method":"textDocument/completion"'*'"line":5'*)
+          answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":0,\"message\":\"Unable to parse text entered\"}}" ;;
+        *'"method":"textDocument/completion"'*)
+          answer "$(sed -e "s/ID/$id/" -e "s/AT/$at/g" listed.json)" ;;
+      esac ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_step_completion_is_narrowed_to_the_whole_typed_step_and_an_error_to_an_empty_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), "{}").unwrap();
+    let item = |kind: &str, label: &str, snippet: &str| {
+        serde_json::json!({"label": label, "detail": kind, "kind": 3, "filterText": label,
+                           "insertTextFormat": 2, "textEdit": {"newText": snippet,
+                           "range": {"start": {"line": 4, "character": 2},
+                                     "end": {"line": 4, "character": "AT"}}}})
+    };
+    let listed = serde_json::json!({"jsonrpc": "2.0", "id": "ID", "result": {
+    "isIncomplete": false, "items": [
+        item("Concept", "Count the vowels of <word> as <count>",
+             "Count the vowels of \"${1:word}\" as \"${0:count}\""),
+        item("Step", "Vowels in English language are <aeiou>.",
+             "Vowels in English language are \"${0:aeiou}\"."),
+        item("Step", "The word <word> has <count> vowels.",
+             "The word \"${1:word}\" has \"${0:count}\" vowels."),
+    ]}});
+    let listed = listed
+        .to_string()
+        .replace("\"ID\"", "ID")
+        .replace("\"AT\"", "AT");
+    fs::write(project.join("listed.json"), listed).unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), LISTING_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: serde_json::Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    let mut answer = |id: u64| loop {
+        let message: serde_json::Value = serde_json::from_str(&read_frame(&mut output)).unwrap();
+        if message["id"] == id && message.get("method").is_none() {
+            return message;
+        }
+    };
+    let uri = format!("file://{}/specs/a.spec", project.display());
+    let completion = |id: u64, line: u64, character: u64| {
+        serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/completion",
+                           "params": {"textDocument": {"uri": uri},
+                                      "position": {"line": line, "character": character}}})
+    };
+    let labels = |answer: &serde_json::Value| -> Vec<String> {
+        answer["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                            "params": {"capabilities": {}}}),
+    );
+    answer(0);
+    send(serde_json::json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    let text = "# A\n\n## B\n\n* vowels in\n* a {b}\n";
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "gauge specification", "version": 0, "text": text}}}),
+    );
+
+    send(completion(1, 4, 11));
+    let narrowed = answer(1);
+    assert_eq!(
+        labels(&narrowed),
+        ["Vowels in English language are <aeiou>."]
+    );
+    assert_eq!(narrowed["result"]["isIncomplete"], true);
+    send(completion(2, 4, 8));
+    let all = answer(2);
+    assert_eq!(labels(&all).len(), 3, "{all}");
+
+    let typed = "* The word \"gauge\" h";
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": uri, "version": 1},
+        "contentChanges": [{"text": format!("# A\n\n## B\n\n{typed}\n* a {{b}}\n")}]}}),
+    );
+    send(completion(3, 4, 20));
+    let kept = answer(3);
+    assert_eq!(labels(&kept), ["The word <word> has <count> vowels."]);
+    assert_eq!(
+        kept["result"]["items"][0]["textEdit"]["newText"],
+        "The word \"gauge\" has \"${0:count}\" vowels."
+    );
+
+    send(completion(4, 5, 7));
+    assert_eq!(
+        answer(4),
+        serde_json::json!({"jsonrpc": "2.0", "id": 4,
+                           "result": {"isIncomplete": true, "items": []}})
+    );
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+    let log = fs::read_to_string(project.join("logs/gauge-kotlin-helper.log")).unwrap();
+    assert!(
+        log.contains("gauge -> helper {\"jsonrpc\":\"2.0\",\"id\":4,\"error\""),
+        "{log}"
+    );
+}

@@ -34,7 +34,7 @@ pub struct Line {
 
 /// Line `number` of `text`, as Gauge splits a document into lines: at each
 /// `\n`, with `\r\n` taken as one.
-fn line_of(text: &str, number: u64) -> Option<&str> {
+pub fn line_of(text: &str, number: u64) -> Option<&str> {
     let line = text.split('\n').nth(usize::try_from(number).ok()?)?;
     Some(line.strip_suffix('\r').unwrap_or(line))
 }
@@ -78,32 +78,17 @@ pub fn to_units(line: &str, bytes: u64) -> u64 {
         .sum()
 }
 
-/// The editor's completion request `request` as Gauge is to get it: with
-/// its column in bytes of the line it is on, which `text_of` gives the
-/// document's text for. With that line, for [`completion_answer`]. `None`
-/// when Gauge counts the column as the editor does, on a line of ASCII
-/// only, or when the document is not known.
-pub fn completion_request<'a>(
-    request: &Value,
-    text_of: impl FnOnce(&str) -> Option<&'a str>,
-) -> Option<(Value, Line)> {
-    let params = &request["params"];
-    let position = &params["position"];
-    let number = position["line"].as_u64()?;
-    let character = position["character"].as_u64()?;
-    let text = line_of(text_of(params["textDocument"]["uri"].as_str()?)?, number)?;
-    if text.is_ascii() {
+/// The editor's completion request `request` on `line` as Gauge is to get
+/// it: with its column in bytes of that line. `None` when Gauge counts the
+/// column as the editor does, on a line of ASCII only.
+pub fn completion_request(request: &Value, line: &Line) -> Option<Value> {
+    if line.text.is_ascii() {
         return None;
     }
+    let character = request["params"]["position"]["character"].as_u64()?;
     let mut request = request.clone();
-    request["params"]["position"]["character"] = to_bytes(text, character).into();
-    Some((
-        request,
-        Line {
-            number,
-            text: text.to_string(),
-        },
-    ))
+    request["params"]["position"]["character"] = to_bytes(&line.text, character).into();
+    Some(request)
 }
 
 /// Gives the editor Gauge's answer `answer` to a completion request on
@@ -194,30 +179,24 @@ mod tests {
 
     #[test]
     fn a_completion_request_on_a_line_outside_ascii_is_counted_in_bytes() {
-        let text = format!("# A\n\n{LINE}\n");
-        let (sent, line) = completion_request(&request(2, 4), |uri| {
-            (uri == "file:///p/specs/a.spec").then_some(text.as_str())
-        })
-        .unwrap();
-        assert_eq!(sent, {
+        let line = Line {
+            number: 2,
+            text: LINE.to_string(),
+        };
+        assert_eq!(completion_request(&request(2, 4), &line), {
             let mut expected = request(2, 4);
             expected["params"]["position"]["character"] = json!(8);
-            expected
+            Some(expected)
         });
-        assert_eq!(
-            line,
-            Line {
-                number: 2,
-                text: LINE.to_string()
-            }
-        );
     }
 
     #[test]
-    fn a_completion_request_on_ascii_or_on_an_unknown_document_is_left_alone() {
-        assert_eq!(completion_request(&request(0, 2), |_| Some("* a\n")), None);
-        assert_eq!(completion_request(&request(0, 2), |_| None), None);
-        assert_eq!(completion_request(&request(5, 2), |_| Some(LINE)), None);
+    fn a_completion_request_on_ascii_is_left_alone() {
+        let line = Line {
+            number: 0,
+            text: "* a".to_string(),
+        };
+        assert_eq!(completion_request(&request(0, 2), &line), None);
     }
 
     #[test]

@@ -1,0 +1,584 @@
+//! Step completion as Zed is to show it.
+//!
+//! In a step, Gauge answers a completion with every step and concept of the
+//! project, each as a snippet that replaces the whole step typed so far, and
+//! with the list marked complete. Zed then filters that list by the word
+//! before the caret alone, without asking again: after `* vowels in` it
+//! keeps every step with an "in" in it. And as each item replaces the whole
+//! step, Enter at the end of a new step that no step holds would put one of
+//! those steps in its place.
+//!
+//! So the helper narrows the list to the steps and concepts that hold the
+//! whole typed step, as the Gauge plugin for IntelliJ matches: the text
+//! after the `*`, up to the caret, anywhere in a step's text and whatever
+//! the case of its letters, with a value typed in quotes (or a `<name>`)
+//! standing for any parameter. It marks the list incomplete, so that Zed
+//! asks again at the next keystroke instead of filtering the old list. Each
+//! item it keeps:
+//!
+//! - inserts the values already typed in place of their parameters, so
+//!   that only the parameters still to fill are placeholders;
+//! - is filtered by Zed by the step's text with the typed part as it was
+//!   typed, so that Zed's own filter by the word before the caret, which
+//!   minds capitals once that word has one, keeps what the helper kept.
+//!
+//! An item that would leave the step as it is goes, so Enter at the end of
+//! a step typed in full starts the next step.
+//!
+//! An error answer becomes an empty list. Gauge answers one when it cannot
+//! read the typed step ("Unable to parse text entered", for a `{` in it);
+//! Zed takes an error as no answer and offers the words of the document
+//! instead, and Enter would accept one.
+//!
+//! The typed step is read as far as matching needs: a value in quotes, with
+//! `\` keeping a quote in it, or a name in angle brackets. What the step
+//! means is still Gauge's: only its own items are kept, and an item it does
+//! not list is never made.
+
+use serde_json::{Value, json};
+
+use crate::columns::{self, Line};
+
+/// Where the editor asked for a completion: the line, as the editor had it
+/// then, and the caret's column on it in UTF-16 code units.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub line: Line,
+    pub caret: u64,
+}
+
+/// Where the editor's completion request `request` asks, with the line
+/// from the document's text, which `text_of` gives for a document's URI.
+/// `None` when the document is not known.
+pub fn asked<'a>(request: &Value, text_of: impl FnOnce(&str) -> Option<&'a str>) -> Option<Asked> {
+    let params = &request["params"];
+    let number = params["position"]["line"].as_u64()?;
+    let caret = params["position"]["character"].as_u64()?;
+    let text = columns::line_of(text_of(params["textDocument"]["uri"].as_str()?)?, number)?;
+    Some(Asked {
+        line: Line {
+            number,
+            text: text.to_string(),
+        },
+        caret,
+    })
+}
+
+/// Gives Gauge's answer `answer` to the completion asked at `asked` as Zed
+/// is to show it (see the module's documentation). False when it is left
+/// as it is: a list that is not of steps, such as one of a parameter's
+/// values or of tags.
+pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
+    if answer.get("error").is_some() {
+        if let Some(message) = answer.as_object_mut() {
+            message.remove("error");
+            message.insert("result".into(), json!({"isIncomplete": true, "items": []}));
+        }
+        return true;
+    }
+    let Some(list) = answer.get_mut("result").filter(|result| result.is_object()) else {
+        return false;
+    };
+    let Some(Value::Array(items)) = list.get_mut("items") else {
+        return false;
+    };
+    let steps = !items.is_empty()
+        && items
+            .iter()
+            .all(|item| matches!(item["detail"].as_str(), Some("Step" | "Concept")));
+    if !steps {
+        return false;
+    }
+    let typed = typed_step(&asked.line.text, asked.caret);
+    let typed_parts = parts(&typed, Part::typed);
+    items.retain_mut(|item| keep(item, &typed, &typed_parts, &asked.line.text));
+    list["isIncomplete"] = true.into();
+    true
+}
+
+/// The step typed on `line` before the column `caret` (in UTF-16 code
+/// units): what follows the `*` and the spaces after it.
+fn typed_step(line: &str, caret: u64) -> String {
+    let before = slice(line, 0, caret);
+    let after_star = before.trim_start().strip_prefix('*').unwrap_or_default();
+    after_star.trim_start().to_string()
+}
+
+/// `line` from the column `start` to the column `end`, in UTF-16 code
+/// units, as far as the line goes.
+fn slice(line: &str, start: u64, end: u64) -> &str {
+    let at = |units| {
+        usize::try_from(columns::to_bytes(line, units)).map_or(line.len(), |at| at.min(line.len()))
+    };
+    let (start, end) = (at(start), at(end));
+    line.get(start..end.max(start)).unwrap_or_default()
+}
+
+/// A piece of a step's text: one character, or a parameter (in a step
+/// Gauge lists, `<name>`) or a value (in a typed step, `"value"` or
+/// `<name>`), with the text it was read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part<'a> {
+    Char(char, &'a str),
+    Parameter(&'a str),
+}
+
+impl<'a> Part<'a> {
+    fn text(self) -> &'a str {
+        match self {
+            Part::Char(_, text) | Part::Parameter(text) => text,
+        }
+    }
+
+    /// The parameter or value of a typed step that starts `text`, if any:
+    /// a value in quotes, where `\` keeps the character after it, or a name
+    /// in angle brackets. One that is not closed is read as characters.
+    fn typed(text: &'a str) -> Option<&'a str> {
+        let close = match text.chars().next()? {
+            '"' => '"',
+            '<' => '>',
+            _ => return None,
+        };
+        let mut chars = text.char_indices().skip(1);
+        while let Some((at, c)) = chars.next() {
+            if c == '\\' && close == '"' {
+                chars.next();
+            } else if c == close {
+                return Some(&text[..at + c.len_utf8()]);
+            }
+        }
+        None
+    }
+
+    /// The parameter of a listed step that starts `text`, if any: a name in
+    /// angle brackets.
+    fn listed(text: &'a str) -> Option<&'a str> {
+        if !text.starts_with('<') {
+            return None;
+        }
+        text.find('>').map(|end| &text[..=end])
+    }
+}
+
+/// `text` in parts, its parameters as `parameter` finds them.
+fn parts<'a>(text: &'a str, parameter: fn(&'a str) -> Option<&'a str>) -> Vec<Part<'a>> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let part = match parameter(rest) {
+            Some(whole) => Part::Parameter(whole),
+            None => Part::Char(c, &rest[..c.len_utf8()]),
+        };
+        rest = &rest[part.text().len()..];
+        parts.push(part);
+    }
+    parts
+}
+
+/// The same letter, whatever its case.
+fn same(a: char, b: char) -> bool {
+    a == b || a.to_lowercase().eq(b.to_lowercase())
+}
+
+/// Where the typed step `typed` is in the step `listed`: the range of its
+/// parts there, and for each of its parameters the value typed for it, if
+/// any.
+fn find<'a>(
+    typed: &[Part<'a>],
+    listed: &[Part<'_>],
+) -> Option<(usize, usize, Vec<Option<&'a str>>)> {
+    let parameters = listed
+        .iter()
+        .filter(|part| matches!(part, Part::Parameter(_)))
+        .count();
+    'start: for start in 0..=listed.len().checked_sub(typed.len())? {
+        let mut values = vec![None; parameters];
+        let mut parameter = listed[..start]
+            .iter()
+            .filter(|part| matches!(part, Part::Parameter(_)))
+            .count();
+        for (typed, listed) in typed.iter().zip(&listed[start..]) {
+            match (typed, listed) {
+                (Part::Char(a, _), Part::Char(b, _)) if same(*a, *b) => {}
+                (Part::Parameter(value), Part::Parameter(_)) => {
+                    values[parameter] = Some(*value);
+                    parameter += 1;
+                }
+                _ => continue 'start,
+            }
+        }
+        return Some((start, start + typed.len(), values));
+    }
+    None
+}
+
+/// Whether to keep the step item `item` for the typed step `typed` (in
+/// `typed_parts`) on `line`, and the item as it is to be kept.
+fn keep(item: &mut Value, typed: &str, typed_parts: &[Part<'_>], line: &str) -> bool {
+    let Some(label) = item["label"].as_str().map(str::to_string) else {
+        return false;
+    };
+    let listed = parts(&label, Part::listed);
+    let Some((start, end, values)) = find(typed_parts, &listed) else {
+        return false;
+    };
+    let text_of = |parts: &[Part<'_>]| parts.iter().map(|part| part.text()).collect::<String>();
+    item["filterText"] = format!(
+        "{}{typed}{}",
+        text_of(&listed[..start]),
+        text_of(&listed[end..])
+    )
+    .into();
+    let Some(edit) = item.get_mut("textEdit") else {
+        return true;
+    };
+    if let Some(inserted) = edit["newText"]
+        .as_str()
+        .and_then(|snippet| with_values(snippet, &values))
+    {
+        edit["newText"] = inserted.into();
+    }
+    let replaced = edit["range"]["start"]["character"]
+        .as_u64()
+        .zip(edit["range"]["end"]["character"].as_u64())
+        .map(|(start, end)| slice(line, start, end));
+    let unchanged = edit["newText"]
+        .as_str()
+        .is_some_and(|snippet| Some(plain(snippet).as_str()) == replaced);
+    !unchanged
+}
+
+/// Gauge's snippet `snippet` for a step with the parameters' values in
+/// `values` put in place of their placeholders: a value in quotes between
+/// the placeholder's quotes, a `<name>` instead of the placeholder and its
+/// quotes. `None` when the snippet does not have one quoted placeholder for
+/// each parameter, as Gauge writes them.
+fn with_values(snippet: &str, values: &[Option<&str>]) -> Option<String> {
+    let mut inserted = String::new();
+    let mut rest = snippet;
+    let mut count = 0;
+    while let Some(at) = rest.find("\"${") {
+        let placeholder = &rest[at..];
+        let end = placeholder.find("}\"")? + 2;
+        let value = values.get(count)?;
+        inserted.push_str(&rest[..at]);
+        match value {
+            Some(value) if value.starts_with('"') => {
+                inserted.push('"');
+                inserted.push_str(&escaped(&value[1..value.len() - 1]));
+                inserted.push('"');
+            }
+            Some(name) => inserted.push_str(&escaped(name)),
+            None => inserted.push_str(&placeholder[..end]),
+        }
+        rest = &placeholder[end..];
+        count += 1;
+    }
+    inserted.push_str(rest);
+    (count == values.len()).then_some(inserted)
+}
+
+/// `text` as snippet text: with a `\` before each character a snippet
+/// reads otherwise.
+fn escaped(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '$' | '}') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// The text the snippet `snippet` inserts: each placeholder as its default
+/// text, a tab stop as nothing, an escaped character as itself.
+fn plain(snippet: &str) -> String {
+    let mut text = String::with_capacity(snippet.len());
+    let mut open = 0;
+    let mut chars = snippet.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => text.extend(chars.next()),
+            '$' if chars.peek() == Some(&'{') => {
+                chars.next();
+                while chars.next_if(char::is_ascii_digit).is_some() {}
+                // `${1:text}`, or `${1}`, a tab stop: either ends at a `}`.
+                chars.next_if_eq(&':');
+                open += 1;
+            }
+            '$' if chars.peek().is_some_and(char::is_ascii_digit) => {
+                while chars.next_if(char::is_ascii_digit).is_some() {}
+            }
+            '}' if open > 0 => open -= 1,
+            c => text.push(c),
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str) -> Asked {
+        Asked {
+            line: Line {
+                number: 4,
+                text: text.to_string(),
+            },
+            caret: text.encode_utf16().count() as u64,
+        }
+    }
+
+    /// An item as Gauge lists a step or a concept, replacing the line from
+    /// column 2 to `end`.
+    fn item(kind: &str, label: &str, snippet: &str, end: u64) -> Value {
+        json!({"label": label, "detail": kind, "kind": 3, "documentation": label,
+               "filterText": label, "insertTextFormat": 2,
+               "textEdit": {"newText": snippet, "range": {
+                   "start": {"line": 4, "character": 2}, "end": {"line": 4, "character": end}}}})
+    }
+
+    fn listed(end: u64) -> Value {
+        json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false, "items": [
+            item("Concept", "Count the vowels of <word> as <count>",
+                 "Count the vowels of \"${1:word}\" as \"${0:count}\"", end),
+            item("Step", "Vowels in English language are <aeiou>.",
+                 "Vowels in English language are \"${0:aeiou}\".", end),
+            item("Step", "The word <word> has <count> vowels.",
+                 "The word \"${1:word}\" has \"${0:count}\" vowels.", end),
+            item("Step", "A step at top level", "A step at top level", end),
+            item("Step", "Pay now \u{2014} or later", "Pay now \u{2014} or later", end),
+        ]}})
+    }
+
+    fn answered(text: &str) -> Value {
+        let asked = line(text);
+        let mut answer = listed(asked.caret);
+        assert!(super::answer(&mut answer, &asked));
+        answer
+    }
+
+    fn labels(answer: &Value) -> Vec<&str> {
+        answer["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect()
+    }
+
+    fn the<'a>(answer: &'a Value, label: &str) -> &'a Value {
+        answer["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_list_holds_the_steps_that_hold_the_whole_typed_step_anywhere_whatever_the_case() {
+        let answer = answered("* vowels in");
+        assert_eq!(labels(&answer), ["Vowels in English language are <aeiou>."]);
+        assert_eq!(answer["result"]["isIncomplete"], true);
+        assert_eq!(
+            labels(&answered("* vowels")),
+            [
+                "Count the vowels of <word> as <count>",
+                "Vowels in English language are <aeiou>.",
+                "The word <word> has <count> vowels.",
+            ]
+        );
+        assert_eq!(labels(&answered("* TOP le")), ["A step at top level"]);
+        assert_eq!(
+            labels(&answered("* or later")),
+            ["Pay now \u{2014} or later"]
+        );
+    }
+
+    #[test]
+    fn an_empty_step_lists_every_item_as_gauge_gave_it_but_incomplete() {
+        let mut expected = listed(2);
+        expected["result"]["isIncomplete"] = true.into();
+        assert_eq!(answered("* "), expected);
+        let mut expected = listed(1);
+        expected["result"]["isIncomplete"] = true.into();
+        assert_eq!(answered("*"), expected);
+    }
+
+    #[test]
+    fn a_new_step_that_no_step_holds_gets_an_empty_list() {
+        for text in ["* Pay with the card ending \"4242\"", "* List the vowels"] {
+            let answer = answered(text);
+            assert_eq!(
+                answer["result"],
+                json!({"isIncomplete": true, "items": []}),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_typed_value_stands_for_any_parameter_and_is_inserted_in_its_place() {
+        let answer = answered("* The word \"gauge\" h");
+        assert_eq!(labels(&answer), ["The word <word> has <count> vowels."]);
+        let item = the(&answer, "The word <word> has <count> vowels.");
+        assert_eq!(
+            item["textEdit"]["newText"],
+            "The word \"gauge\" has \"${0:count}\" vowels."
+        );
+        assert_eq!(item["filterText"], "The word \"gauge\" has <count> vowels.");
+
+        // Typed from the middle of a step, the value is the parameter it
+        // stands at.
+        let answer = answered("* has \"3\" vow");
+        let item = the(&answer, "The word <word> has <count> vowels.");
+        assert_eq!(
+            item["textEdit"]["newText"],
+            "The word \"${1:word}\" has \"3\" vowels."
+        );
+
+        // A `<name>`, as in a concept, stays a name.
+        let answer = answered("* Count the vowels of <word> as");
+        let item = the(&answer, "Count the vowels of <word> as <count>");
+        assert_eq!(
+            item["textEdit"]["newText"],
+            "Count the vowels of <word> as \"${0:count}\""
+        );
+    }
+
+    #[test]
+    fn a_typed_value_is_inserted_as_snippet_text() {
+        let answer = answered("* the word \"$5 a\\\"b}\" ha");
+        let item = the(&answer, "The word <word> has <count> vowels.");
+        assert_eq!(
+            item["textEdit"]["newText"],
+            "The word \"\\$5 a\\\\\"b\\}\" has \"${0:count}\" vowels."
+        );
+        assert_eq!(
+            plain(item["textEdit"]["newText"].as_str().unwrap()),
+            "The word \"$5 a\\\"b}\" has \"count\" vowels."
+        );
+    }
+
+    #[test]
+    fn the_filter_text_holds_the_typed_step_as_it_was_typed() {
+        // Zed filters by the last word, minding capitals once it has one.
+        let answer = answered("* the Word \"gauge\" Ha");
+        let item = the(&answer, "The word <word> has <count> vowels.");
+        assert_eq!(item["filterText"], "the Word \"gauge\" Has <count> vowels.");
+        let answer = answered("* level");
+        assert_eq!(
+            the(&answer, "A step at top level")["filterText"],
+            "A step at top level"
+        );
+    }
+
+    #[test]
+    fn an_item_that_would_leave_the_step_as_it_is_goes() {
+        let answer = answered("* A step at top level");
+        assert_eq!(labels(&answer), Vec::<&str>::new());
+        let answer = answered("* The word \"gauge\" has \"5\" vowels.");
+        assert_eq!(labels(&answer), Vec::<&str>::new());
+        // A different case is a change.
+        let answer = answered("* a step at top level");
+        assert_eq!(labels(&answer), ["A step at top level"]);
+        // So is a step that goes on after the caret.
+        let asked = Asked {
+            line: Line {
+                number: 4,
+                text: "* A step at top level, and more".to_string(),
+            },
+            caret: 21,
+        };
+        let mut answer = listed(31);
+        super::answer(&mut answer, &asked);
+        assert_eq!(labels(&answer), ["A step at top level"]);
+    }
+
+    #[test]
+    fn an_unclosed_value_is_read_as_characters() {
+        assert_eq!(
+            parts("a \"b", Part::typed),
+            [
+                Part::Char('a', "a"),
+                Part::Char(' ', " "),
+                Part::Char('"', "\""),
+                Part::Char('b', "b")
+            ]
+        );
+        assert_eq!(
+            parts("\"a\\\"b\" <c>", Part::typed),
+            [
+                Part::Parameter("\"a\\\"b\""),
+                Part::Char(' ', " "),
+                Part::Parameter("<c>")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_that_is_not_of_steps_is_left_as_it_is() {
+        let asked = line("* The word \"ga");
+        for answer in [
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false, "items": [
+                {"label": "gauge", "detail": "static", "kind": 6}]}}),
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false, "items": []}}),
+            json!({"jsonrpc": "2.0", "id": 7, "result": null}),
+        ] {
+            let mut given = answer.clone();
+            assert!(!super::answer(&mut given, &asked));
+            assert_eq!(given, answer);
+        }
+    }
+
+    #[test]
+    fn an_error_becomes_an_empty_list() {
+        let mut answer = json!({"jsonrpc": "2.0", "id": 7, "error": {"code": 0,
+                                "message": "Unable to parse text entered"}});
+        assert!(super::answer(&mut answer, &line("* a {b}")));
+        assert_eq!(
+            answer,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": true, "items": []}})
+        );
+    }
+
+    #[test]
+    fn a_snippet_without_a_placeholder_for_each_parameter_is_left_as_it_is() {
+        assert_eq!(with_values("Say \"${1:a}\"", &[Some("\"x\""), None]), None);
+        assert_eq!(with_values("Say it", &[Some("\"x\"")]), None);
+        assert_eq!(with_values("Say it", &[]), Some("Say it".to_string()));
+    }
+
+    #[test]
+    fn where_the_editor_asked_is_read_from_the_document() {
+        let request = json!({"jsonrpc": "2.0", "id": 7, "method": "textDocument/completion",
+            "params": {"textDocument": {"uri": "file:///p/a.spec"},
+                       "position": {"line": 1, "character": 3}}});
+        assert_eq!(
+            asked(&request, |uri| (uri == "file:///p/a.spec")
+                .then_some("# A\r\n* b\r\n")),
+            Some(Asked {
+                line: Line {
+                    number: 1,
+                    text: "* b".to_string()
+                },
+                caret: 3
+            })
+        );
+        assert_eq!(asked(&request, |_| None), None);
+    }
+
+    #[test]
+    fn the_typed_step_is_what_follows_the_star_up_to_the_caret() {
+        assert_eq!(typed_step("* vowels in", 11), "vowels in");
+        assert_eq!(typed_step("  *   vowels in", 9), "vow");
+        assert_eq!(typed_step("*vowels", 7), "vowels");
+        assert_eq!(typed_step("* ", 2), "");
+        assert_eq!(typed_step("* ", 1), "");
+        // Columns count UTF-16 code units: the emoji is two.
+        assert_eq!(typed_step("* \u{1f4da} box", 5), "\u{1f4da} ");
+    }
+}
