@@ -231,6 +231,25 @@ Gauge reads the values from the file as last saved: a value typed since
 is listed once the file is saved. Values of other files and of table
 cells are not listed, and neither is an empty value, `""`.
 
+### Completing a parameter name
+
+Inside the angle brackets of a step's parameter, completion lists the
+names that can go there, each marked `dynamic`. In a specification these
+are the column headers of the data table under the specification heading
+and the names the file's steps already have in angle brackets; in a
+concept file, the names in angle brackets of the file's concept headings
+and steps. Typing `<` gives `<>` with the caret inside and opens the list,
+and what you type after it, spaces included, narrows it. Taking a name,
+with Enter or Tab, puts it between the brackets, with the caret after the
+closing one. Inside a name already there, open the list with `editor:
+show completions`; the name taken replaces the whole of it.
+
+Gauge reads the names from the file as last saved: a column or a concept
+parameter added since is listed once the file is saved. The names are
+those of the whole file, in every scenario: a column of a table under a
+scenario heading is listed once a step of the file uses it, and not
+before. Names of other files are not listed.
+
 ### Steps from libraries
 
 Steps whose `@Step` method is in a library, a JAR on the project's
@@ -508,8 +527,8 @@ an event or a message with its direction: `zed -> gauge` or
 starts the daemon again; for a completion in a step, which it narrows to
 the steps that hold what you typed ([above](#completing-a-step)), and
 for an error answer to a completion, which it gives Zed as an empty list;
-for a list of a parameter's values that holds an empty one, which it
-leaves out ([above](#completing-a-value));
+for a list of a parameter's values or names that holds an empty one,
+which it leaves out ([above](#completing-a-value));
 for a completion on a line with characters
 outside ASCII, where Gauge counts a column in bytes and Zed in UTF-16
 code units, so the helper gives each the columns in its own count; and
