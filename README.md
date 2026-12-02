@@ -540,7 +540,8 @@ the specification's heading, each scenario's heading with a ✔ or ✘ for
 each of its steps, and under a step that failed, the step (`Failed
 Step:`), its file and line (`Specification: specs/login.spec:12`), the
 error (`Error Message:`) and the stack trace. When a scenario failed,
-Zed's last line says ``Task `Gauge: run …` finished with exit code: 1``
+Zed then adds the line
+``Task `Gauge: run …` finished with exit code: 1``
 and the terminal's tab shows a cross. Cmd-click a file with a line in
 the output, such as `specs/login.spec:12` or, in the stack trace,
 `LoginSteps.kt:23`, to open that file at that line. A stack trace names
