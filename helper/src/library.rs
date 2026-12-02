@@ -89,16 +89,22 @@ pub fn cache_folder() -> Option<PathBuf> {
 
 /// The file that holds the library steps of the project in `project`.
 pub fn cache_file(project: &Path) -> Option<PathBuf> {
+    Some(
+        cache_folder()?
+            .join("classpaths")
+            .join(format!("{}.json", project_key(project))),
+    )
+}
+
+/// A name for the project in `project` in the cache folder: its folder's
+/// name and a key of its whole path, the same from one helper to the next.
+pub fn project_key(project: &Path) -> String {
     let project = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
     let name = project
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let key = fnv(project.as_os_str().as_encoded_bytes());
-    Some(
-        cache_folder()?
-            .join("classpaths")
-            .join(format!("{name}-{key:016x}.json")),
-    )
+    format!("{name}-{key:016x}")
 }
 
 /// FNV-1a: a name for a path that stays the same from one helper to the

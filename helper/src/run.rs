@@ -28,12 +28,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let Some(project) = here.ancestors().find(|folder| router::is_project(folder)) else {
-        eprintln!(
-            "Gauge was not started: {} is in no Gauge project (no folder from it up holds a \
-             manifest.json that names the project's language).",
-            here.display()
-        );
+    let Some(project) = project_holding(&here) else {
         return ExitCode::FAILURE;
     };
     let mut gauge = Command::new("gauge");
@@ -56,6 +51,20 @@ pub fn run(args: &[String]) -> ExitCode {
     let error = gauge.exec();
     eprintln!("Gauge was not started: `gauge` could not be run ({error}).");
     ExitCode::from(127)
+}
+
+/// The folder of the Gauge project that holds `path`, or `None` when no
+/// folder from it up is one, after saying so.
+pub fn project_holding(path: &Path) -> Option<&Path> {
+    let project = path.ancestors().find(|folder| router::is_project(folder));
+    if project.is_none() {
+        eprintln!(
+            "Gauge was not started: {} is in no Gauge project (no folder from it up holds a \
+             manifest.json that names the project's language).",
+            path.display()
+        );
+    }
+    project
 }
 
 /// Runs `build` in `project`, with what it prints passed on but its
@@ -128,7 +137,7 @@ fn compile(build: &Attempt, project: &Path) -> Result<Vec<PathBuf>, ExitCode> {
 
 /// `word` as a shell reads it back: quoted when it holds anything but
 /// letters, digits and the punctuation of paths and options.
-fn word(word: &str) -> Cow<'_, str> {
+pub fn word(word: &str) -> Cow<'_, str> {
     if !word.is_empty()
         && word
             .chars()

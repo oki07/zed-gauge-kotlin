@@ -14,6 +14,10 @@
 //! `gauge-kotlin-helper run` is what the extension's run tasks start: it
 //! compiles the project with its build tool and runs `gauge run` with the
 //! classpath that gives.
+//!
+//! `gauge-kotlin-helper preview` is what the extension's preview task
+//! starts: it makes an HTML page of a specification or concept with
+//! `gauge docs spectacle` and opens it in the default browser.
 
 mod classfile;
 mod classpath;
@@ -28,6 +32,7 @@ mod lenses;
 mod library;
 mod log;
 mod lsp;
+mod preview;
 mod ranges;
 mod router;
 mod run;
@@ -55,6 +60,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
        gauge-kotlin-helper runner
        gauge-kotlin-helper run [<argument>...]
+       gauge-kotlin-helper preview <file>
 
   lsp    in a Gauge project (a directory whose manifest.json names the
          project's language, as Gauge requires): run
@@ -83,7 +89,14 @@ const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
          project's wrapper when it has one) and take their classpath from
          it, then run `gauge run <argument>...` in the project's folder
          with that classpath in gauge_custom_classpath; Gauge is the
-         `gauge` on PATH. When the build fails, Gauge is not started";
+         `gauge` on PATH. When the build fails, Gauge is not started
+
+  preview
+         make an HTML page of the specification or concept <file> with
+         `gauge docs spectacle` (Gauge's Spectacle plugin), in the Gauge
+         project that holds the file, into the helper's folder in the
+         user's cache, and open the page with `open` (`xdg-open` other than
+         on macOS)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -106,6 +119,7 @@ fn main() -> ExitCode {
         }
         ["runner"] => runner::run(),
         ["run", ..] => run::run(&args[1..]),
+        ["preview", file] => preview::preview(file),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
