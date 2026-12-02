@@ -259,7 +259,9 @@ a tag. A space closes it; type the first letters of a tag to open it
 again, narrowed, or open it with `editor: show completions` (see
 [above](#completing-a-step)). Taking a tag, with Enter or Tab, puts it
 after the colon or the comma with one space before it, as in `Tags:
-smoke, slow`.
+smoke, slow`. While the list is open, right after the colon or a comma,
+Enter takes the selected tag; press Escape first to start a new line,
+for example to continue the tags on the next one.
 
 Gauge reads the tags from the files as last saved: a tag typed since is
 listed once its file is saved. The list holds every tag of the project,
