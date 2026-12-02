@@ -1,16 +1,28 @@
 // Every run goes through `gauge-kotlin-helper run`, which finds the Gauge
 // project from the folder the task starts in, builds it with its build
 // tool and runs `gauge run` there with the arguments given here. The whole
-// command is in "command", which Zed shows in the terminal in full.
+// command is in "command", which Zed shows in the terminal in full. Edited
+// files are saved first, so that a run reads what the editor shows.
 [
   {
     // The button on the specification's heading (runnables.scm), and the
-    // task list while a specification is open. Edited files are saved first,
-    // so that the run reads what the editor shows.
+    // task list while a specification is open.
     "label": "Gauge: run $ZED_RELATIVE_FILE",
     "command": "gauge-kotlin-helper run \"$ZED_FILE\"",
     "cwd": "$ZED_DIRNAME",
     "save": "all",
     "tags": ["gauge-spec"]
+  },
+  {
+    // The button on a scenario's heading, where ZED_ROW is the heading's
+    // line, and the task list, where it is the caret's. Gauge runs the
+    // scenario that holds the line given after the file. The label names
+    // no line, so that the entry Zed keeps first in the list after a run
+    // takes the caret's line again rather than running the last one.
+    "label": "Gauge: run scenario at cursor",
+    "command": "gauge-kotlin-helper run \"$ZED_FILE:$ZED_ROW\"",
+    "cwd": "$ZED_DIRNAME",
+    "save": "all",
+    "tags": ["gauge-scenario"]
   }
 ]

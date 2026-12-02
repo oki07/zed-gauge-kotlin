@@ -485,10 +485,14 @@ example a table indented under its step.
 ## Running specifications
 
 The run button in the gutter beside a specification's heading runs that
-specification. The same run is in the task list (`task: spawn`) while a
-specification is open, as "Gauge: run" and the file's path, and
-`editor: spawn nearest task` starts it with the caret in the
-specification. Zed saves every edited file first, so the run reads what
+specification, and the one beside a scenario's heading runs that scenario
+alone. `editor: spawn nearest task` runs the scenario the caret is in, or
+the specification when the caret is in none of its scenarios. Both runs
+are in the task list (`task: spawn`) while a specification is open:
+"Gauge: run" and the file's path runs the specification, and "Gauge: run
+scenario at cursor" runs `gauge run <file>:<line>` with the caret's line,
+from which Gauge runs the scenario that holds that line, or no scenario
+when none does. Zed saves every edited file first, so the run reads what
 the editor shows, and runs it as a task in its terminal.
 
 Gauge's Java runner compiles only Java sources and does not see the
