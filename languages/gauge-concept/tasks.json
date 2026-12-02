@@ -12,5 +12,15 @@
     "save": "current",
     "reveal": "no_focus",
     "hide": "on_success"
+  },
+  {
+    // The task list. Installs Gauge's Spectacle plugin, which the preview
+    // needs, into Gauge's home. Started in the file's folder, as the
+    // preview is, it gets the same environment and so the same home; with
+    // `--dir /` Gauge itself works outside the project, so that it does
+    // not also add the plugin to the project's manifest.json.
+    "label": "Gauge: install spectacle",
+    "command": "gauge install spectacle --dir /",
+    "cwd": "$ZED_DIRNAME"
   }
 ]

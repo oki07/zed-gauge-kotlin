@@ -672,8 +672,21 @@ specification or concept is open, opens the file as an HTML page in
 your default browser. It saves the file and runs `gauge docs spectacle`
 with it in the Gauge project's folder: Gauge's Spectacle plugin makes
 the page from the file's Markdown as written, so a concept's steps are
-not expanded where a specification uses it. Spectacle is installed
-into Gauge's home with `gauge install spectacle`.
+not expanded where a specification uses it.
+
+When Gauge lists no Spectacle among its plugins, the task opens
+nothing, stays open and ends with:
+
+> The page was not made: Gauge's Spectacle plugin is not installed. To
+> install it, run the task "Gauge: install spectacle", then preview
+> again.
+
+"Gauge: install spectacle" in the task list runs
+`gauge install spectacle --dir /`, which installs Spectacle into the
+Gauge home the preview uses; with `--dir /` Gauge works outside the
+project, so it does not also add Spectacle to the project's
+`manifest.json`, as `gauge install` run in a project does. Its terminal
+stays open with what Gauge printed.
 
 The page is written to the helper's cache folder
 ([above](#steps-from-libraries)), below `previews/`, and opened with
