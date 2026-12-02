@@ -524,9 +524,10 @@ runs again only what failed in the project's last run, however that run
 was started, with the options it had, such as `--tags` or `--parallel`.
 Gauge keeps each failed scenario as its file and the line of its
 heading, so after lines are added or removed above a failed scenario
-the rerun runs the scenario that now holds that line, or nothing when
-none does. When the last run had no failure, Gauge says "No failed
-tests found." and the task fails.
+the rerun runs whichever scenario now holds that line, or nothing when
+none does, and can then succeed without running the scenario that
+failed. When the last run had no failure, Gauge says "No failed tests
+found." and the task fails.
 
 Zed gives a task only the open file, not the files marked in the project
 panel, so several files marked there cannot be run together.
