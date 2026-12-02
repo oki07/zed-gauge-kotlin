@@ -26,3 +26,12 @@ brackets = [
 # This replaces the characters above, so the colon is named again.
 [overrides.string]
 completion_query_characters = [":", " "]
+
+# Inside the angle brackets of a step's parameter (the scope overrides.scm
+# names parameter), a space counts as part of the word too: the names
+# Gauge offers there, such as a table's column headers, are filtered by
+# all that was typed after the opening bracket, and the list stays open
+# across a space in a name such as <first name>. The colon is named
+# again here for the same reason as above.
+[overrides.parameter]
+completion_query_characters = [":", " "]

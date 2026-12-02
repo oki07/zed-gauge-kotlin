@@ -36,6 +36,8 @@
     "\""
     "\"") @string)
 
+; In a step's parameter neither a quote nor an angle bracket pairs, and
+; config.toml makes a space part of the word that completion filters by.
 (step
   (dynamic_parameter) @parameter)
 
