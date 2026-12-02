@@ -217,6 +217,20 @@ selecting the previous input source, and while that shortcut is on, Zed
 does not get the key: run the command from the command palette, or give
 `editor::ShowCompletions` another key in Zed's keymap.
 
+### Completing a value
+
+Inside the quotes of a step's parameter, completion lists the values that
+the steps of the same file already have in quotes, each marked `static`.
+Typing the opening quote opens the list, and what you type after it,
+spaces included, narrows it. Taking a value, with Enter or Tab, puts it
+between the quotes, with the caret after the closing one. Inside a value
+already there, open the list with `editor: show completions` (see
+[above](#completing-a-step)); the value taken replaces the whole of it.
+
+Gauge reads the values from the file as last saved: a value typed since
+is listed once the file is saved. Values of other files and of table
+cells are not listed, and neither is an empty value, `""`.
+
 ### Steps from libraries
 
 Steps whose `@Step` method is in a library, a JAR on the project's
@@ -453,8 +467,11 @@ same command starts it.
 Type a colon and a snippet's name, such as `:table:3`, and accept it in
 the completion menu; a colon alone lists them all. The names start with a
 colon so that the ordinary words of a step or a comment do not bring up a
-snippet. The first placeholder is selected, so typing replaces it; Tab
-moves to the next one, and after the last one to the end of the snippet.
+snippet. A value in quotes that starts with a colon does, while what you
+have typed of it matches a snippet's name (`":t` matches `:table:1`):
+Enter or Tab would then put the snippet inside the quotes. The first
+placeholder is selected, so typing replaces it; Tab moves to the next
+one, and after the last one to the end of the snippet.
 
 To start a new specification or concept file, select the `specs` folder in
 the project panel, choose New File, give the file a `.spec` or `.cpt`
