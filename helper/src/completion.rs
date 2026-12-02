@@ -33,9 +33,11 @@
 //! Inside the quotes of a value or the angle brackets of a name, Gauge's
 //! item replaces the text from the opening quote or bracket to the next
 //! closing one after the caret, or to the end of the line when none
-//! follows. Where none follows, the value or name is not closed, as when a
-//! quote or a `<` is typed in front of a word, and what follows the caret
-//! is not part of it: the helper ends the item's edit at the caret.
+//! follows. Where none follows, or the one that follows closes another
+//! value or name further on, the value or name the caret is in is not
+//! closed, as when a quote or a `<` is typed in front of a word, and what
+//! follows the caret is not part of it: the helper ends the item's edit at
+//! the caret.
 //!
 //! An error answer becomes an empty list. Gauge answers one when it cannot
 //! read the typed step ("Unable to parse text entered", for a `{` in it);
@@ -217,12 +219,17 @@ fn typed_step(line: &str, caret: u64) -> String {
 /// without those at its start when nothing of the step is typed before the
 /// caret (`nothing_before`), as when the caret is right after the `*`.
 fn rest_of_step(line: &str, caret: u64, nothing_before: bool) -> &str {
-    let rest = slice(line, caret, line.encode_utf16().count() as u64).trim_end();
+    let rest = after_the_caret(line, caret).trim_end();
     if nothing_before {
         rest.trim_start()
     } else {
         rest
     }
+}
+
+/// What follows the column `caret` (in UTF-16 code units) on `line`.
+fn after_the_caret(line: &str, caret: u64) -> &str {
+    slice(line, caret, line.encode_utf16().count() as u64)
 }
 
 /// The columns of the line asked about that the edit of `item` replaces,
@@ -250,11 +257,36 @@ fn end_at_the_caret(item: &mut Value, asked: &Asked) -> bool {
 
 /// Whether the edit of the value or name `item` ends at the caret, or after
 /// it at the character `closer` that closes the value or name the caret is
-/// in.
+/// in: a `>` with no `<` of another name before it, or a quote followed by
+/// an even number of quotes, those of the values after it, as Gauge pairs
+/// them (a quote after a `\` is part of a value).
 fn closed_by(item: &Value, asked: &Asked, closer: char) -> bool {
+    let line = &asked.line.text;
     edit_columns(item, asked).is_none_or(|(_, end)| {
-        end <= asked.caret || slice(&asked.line.text, asked.caret, end).ends_with(closer)
+        let taken = slice(line, asked.caret, end);
+        end <= asked.caret
+            || taken.ends_with(closer)
+                && match closer {
+                    '>' => !taken.contains('<'),
+                    _ => quotes(after_the_caret(line, asked.caret)) % 2 == 1,
+                }
     })
+}
+
+/// How many quotes `text` holds that are not after a `\`.
+fn quotes(text: &str) -> usize {
+    let mut count = 0;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '"' => count += 1,
+            _ => {}
+        }
+    }
+    count
 }
 
 /// Whether the edit of the tag `item` ends at the caret, or takes in after
@@ -1195,8 +1227,7 @@ mod tests {
             "* Go to \"/baskets/$|{basket}\" now",
             "* The name <|first name> has \"3\" letters",
             "* The name <fir|st name>",
-            // Gauge reads the quote of the next value as the closing one.
-            "* The word \"|gauge has \"3\" vowels.",
+            "* Say \"a \\\" b|\" and \"c\"",
         ] {
             let (mut answer, asked) = parameters_at(text, &["gauge", "snap", "first name"]);
             let given = answer.clone();
@@ -1212,6 +1243,11 @@ mod tests {
             ("* The word \"gauge\" has \"3\" <le|tters.", 28, 30),
             ("* Write \"|on the label", 9, 9),
             ("* Write \"ha|ndle on the label", 9, 11),
+            // Followed by another value or name: its closing quote or `>`
+            // is not this one's.
+            ("* The word \"|gauge has \"3\" vowels.", 12, 12),
+            ("* The word \"ga|uge has \"3\" and \"4\" vowels.", 12, 14),
+            ("* The name <|first has <letters> letters", 12, 12),
             // Columns count UTF-16 code units: the emoji is two.
             ("* \u{1f4da} <b|ox", 6, 7),
         ] {
