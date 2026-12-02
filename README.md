@@ -862,7 +862,8 @@ and a dark one for example, an entry of its own.
 - With Zed's `code_lens` setting at `"on"` or `"menu"` (it is `"off"` by
   default), Gauge's own "Run Spec", "Debug Spec", "Run Scenario" and
   "Debug Scenario" appear above the headings, or in the code actions
-  menu. Choosing one does nothing; run with the buttons in the gutter.
+  menu, with "Run in parallel" on a specification that has a data table.
+  Choosing one does nothing; run with the buttons in the gutter.
 
 ## Development
 
