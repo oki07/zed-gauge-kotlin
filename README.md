@@ -486,7 +486,13 @@ example a table indented under its step.
 
 The run button in the gutter beside a specification's heading runs that
 specification, and the one beside a scenario's heading runs that scenario
-alone. `editor: spawn nearest task` runs the scenario the caret is in, or
+alone. The headings have one whether they are written with `#` and `##`
+or underlined; concept files have none. The buttons are in every
+specification, also one outside a Gauge project, where the run stops at
+once and says so. After a run from a button, or from `editor: spawn
+nearest task`, Zed shows a check mark in the button's place when Gauge
+ended with success, and a cross when the run failed or did not start.
+`editor: spawn nearest task` runs the scenario the caret is in, or
 the specification when the caret is in none of its scenarios. Both runs
 are in the task list (`task: spawn`) while a specification is open:
 "Gauge: run" and the file's path runs the specification, and "Gauge: run
@@ -852,6 +858,11 @@ and a dark one for example, an entry of its own.
   step, up to a blank line, as part of that step, but Zed colours them as
   comments: the grammar that colours a file cannot read the project's
   settings.
+
+- With Zed's `code_lens` setting at `"on"` or `"menu"` (it is `"off"` by
+  default), Gauge's own "Run Spec", "Debug Spec", "Run Scenario" and
+  "Debug Scenario" appear above the headings, or in the code actions
+  menu. Choosing one does nothing; run with the buttons in the gutter.
 
 ## Development
 
