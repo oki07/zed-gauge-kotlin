@@ -4,8 +4,8 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 
@@ -38,25 +38,31 @@ fn read_frame(output: &mut impl BufRead) -> String {
     String::from_utf8(body).unwrap()
 }
 
-#[test]
-fn passes_messages_through_to_gauge_daemon_and_logs_them() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("project");
+/// Starts the helper in a Gauge project in `dir` whose `gauge` echoes what
+/// it receives, and gives the project's folder and the helper.
+fn helper_with_echo_gauge(dir: &Path) -> (PathBuf, Child) {
+    let project = dir.join("project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("manifest.json"), "{}").unwrap();
-    echo_gauge(&dir.path().join("bin"));
-
-    let mut helper = Command::new(HELPER)
+    echo_gauge(&dir.join("bin"));
+    let helper = Command::new(HELPER)
         .arg("lsp")
         .current_dir(&project)
         .env(
             "PATH",
-            format!("{}:/usr/bin:/bin", dir.path().join("bin").display()),
+            format!("{}:/usr/bin:/bin", dir.join("bin").display()),
         )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    (project, helper)
+}
+
+#[test]
+fn passes_messages_through_to_gauge_daemon_and_logs_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, mut helper) = helper_with_echo_gauge(dir.path());
     let request =
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"file:///x ✓"}}"#;
     let mut input = helper.stdin.take().unwrap();
@@ -75,6 +81,42 @@ fn passes_messages_through_to_gauge_daemon_and_logs_them() {
     let log = fs::read_to_string(project.join("logs/gauge-kotlin-helper.log")).unwrap();
     assert!(log.contains(&format!("zed -> gauge {request}")), "{log}");
     assert!(log.contains(&format!("gauge -> zed {request}")), "{log}");
+}
+
+#[test]
+fn a_diagnostic_gauge_ends_on_line_minus_one_reaches_the_editor_ending_on_its_start_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, mut helper) = helper_with_echo_gauge(dir.path());
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    input.write_all(&frame(initialize)).unwrap();
+    assert_eq!(read_frame(&mut output), initialize);
+
+    // As Gauge 1.6.38 publishes a table cell `<cell>` that no column names.
+    let published = r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///x/specs/a.spec","diagnostics":[{"range":{"start":{"line":29,"character":0},"end":{"line":-1,"character":10000}},"severity":2,"message":"Dynamic param \u003ccell\u003e could not be resolved, Treating it as static param"}]}}"#;
+    input.write_all(&frame(published)).unwrap();
+    input.flush().unwrap();
+    let passed: serde_json::Value = serde_json::from_str(&read_frame(&mut output)).unwrap();
+    assert_eq!(
+        passed["params"]["diagnostics"][0]["range"],
+        serde_json::json!({"start": {"line": 29, "character": 0}, "end": {"line": 29, "character": 10000}})
+    );
+    assert_eq!(passed["params"]["uri"], "file:///x/specs/a.spec");
+
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+    let log = fs::read_to_string(project.join("logs/gauge-kotlin-helper.log")).unwrap();
+    assert!(
+        log.contains(&format!("gauge -> helper {published}")),
+        "{log}"
+    );
+    assert!(
+        log.contains(
+            "helper -> zed {\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\""
+        ),
+        "{log}"
+    );
 }
 
 /// Starts the helper in `project` with `args` after `lsp` and the given
