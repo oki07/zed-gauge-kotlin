@@ -2,8 +2,8 @@
 //!
 //! Gauge builds a diagnostic's range from the line a problem starts on and
 //! the line it ends on, less one each. A parse warning that never sets its
-//! end, such as "Dynamic param <cell> could not be resolved, Treating it as
-//! static param", ends on line -1. Zed reads a line as an unsigned number
+//! end, such as `Dynamic param <cell> could not be resolved, Treating it as
+//! static param`, ends on line -1. Zed reads a line as an unsigned number
 //! and refuses the whole `textDocument/publishDiagnostics` message, so every
 //! diagnostic of that file is lost: no underline, and no mark on the file
 //! in the project panel. Such a range is made to end on the line it starts
