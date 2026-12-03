@@ -876,7 +876,7 @@ fn pass_on(
     shared: &Shared,
     log: &Log,
 ) -> io::Result<()> {
-    if lock(&shared.state).session.answer_to_helper(&message.body) {
+    if lock(&shared.state).session.for_helper(&message.body) {
         log.line(&format!("gauge -> helper {}", logged(&message.body)));
         return Ok(());
     }

@@ -177,6 +177,12 @@ step, nothing is listed. Gauge finds the uses in the saved files: save a
 file to have its new steps found, and to have the list show them where
 they now are.
 
+Zed also lists a step's uses when go to definition has no place to go
+to, as on a step with no implementation or a library step without
+sources: when a definition finds nothing, Zed looks for references
+instead. Zed's `go_to_definition_fallback` setting, `"none"`, turns that
+off.
+
 A step that has neither an implementation nor a concept is underlined as
 an error, in specifications and in concepts; its diagnostic carries a
 Kotlin function to start from. The underline covers the step's line, not
@@ -386,9 +392,11 @@ library's source when its sources JAR is beside the JAR: Maven keeps one
 there after `mvn dependency:sources`, and Gradle keeps the sources it has
 downloaded. The source is written, read only, to the cache folder above.
 Without a sources JAR, Zed shows a message that names the class and the
-JAR the step is in, and opens nothing. Maven does not replace a sources
-JAR when the library is built again: run `mvn dependency:sources` again
-for the new step's source. Renaming a library step stops
+JAR the step is in, and lists the step's uses
+([Kotlin step implementations](#kotlin-step-implementations)). Maven
+does not replace a sources JAR when the library is built again: run
+`mvn dependency:sources` again for the new step's source. Renaming a
+library step stops
 with an error that says so, and nothing is changed.
 
 ## Files with errors

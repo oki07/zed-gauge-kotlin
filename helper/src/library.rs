@@ -48,9 +48,6 @@ const CACHE_NAME: &str = "gauge-kotlin-helper";
 /// What separates a JAR or a class folder from a file inside it.
 const INSIDE: &str = "!/";
 
-/// The protocol's error for a request that was understood and failed.
-const REQUEST_FAILED: i64 = -32803;
-
 /// One text of a library's `@Step` method.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
@@ -906,11 +903,8 @@ fn method(
 
 /// The helper's answer to Zed's request for a definition, when the daemon
 /// answered `answer` with a place inside a JAR or a class folder: the
-/// source opened as a file of its own, or a message that says where the
-/// step is. With the message, the definition is an error with the same
-/// text, not an empty answer: Zed looks for a step's references when its
-/// definition is empty, and would open their list. `None` for any other
-/// answer.
+/// source opened as a file of its own, or no place and a message that says
+/// where the step is. `None` for any other answer.
 pub fn open(answer: &Value) -> Option<(Value, Option<Value>)> {
     open_in(answer, cache_folder().as_deref())
 }
@@ -926,6 +920,10 @@ fn open_in(answer: &Value, cache: Option<&Path>) -> Option<(Value, Option<Value>
         return None;
     }
     let mut answer = answer.clone();
+    let told = |message: String| {
+        json!({"jsonrpc": "2.0", "method": "window/showMessage",
+                                        "params": {"type": 3, "message": message}})
+    };
     if let Some(class) = entry.strip_suffix(".class") {
         let class = class.replace('/', ".");
         let message = if container.is_dir() {
@@ -941,7 +939,8 @@ fn open_in(answer: &Value, cache: Option<&Path>) -> Option<(Value, Option<Value>
                 container.display()
             )
         };
-        return Some(not_opened(&answer, message));
+        answer["result"] = Value::Null;
+        return Some((answer, Some(told(message))));
     }
     match extract(container, entry, cache) {
         Ok(file) => {
@@ -949,23 +948,14 @@ fn open_in(answer: &Value, cache: Option<&Path>) -> Option<(Value, Option<Value>
             Some((answer, None))
         }
         Err(error) => {
+            answer["result"] = Value::Null;
             let message = format!(
                 "The source of this step, {entry} in {}, cannot be opened: {error}",
                 container.display()
             );
-            Some(not_opened(&answer, message))
+            Some((answer, Some(told(message))))
         }
     }
-}
-
-/// The daemon's `answer` as an error that says `message`, and the message
-/// shown to the user.
-fn not_opened(answer: &Value, message: String) -> (Value, Option<Value>) {
-    let error = json!({"jsonrpc": "2.0", "id": answer["id"],
-                       "error": {"code": REQUEST_FAILED, "message": message}});
-    let told = json!({"jsonrpc": "2.0", "method": "window/showMessage",
-                      "params": {"type": 3, "message": message}});
-    (error, Some(told))
 }
 
 /// Writes `entry` of the JAR `container` as a file in the cache folder, read
@@ -1239,20 +1229,19 @@ mod tests {
 
         let class = answer(format!("{}!/com/example/LibSteps.class", jar.display()));
         let (opened, told) = open_in(&class, Some(&cache)).unwrap();
-        let message = format!(
-            "No source to open: this step is implemented in the class com.example.LibSteps \
-             of {}, whose source is not in a sources JAR beside it.",
-            jar.display()
-        );
-        assert_eq!(
-            opened,
-            json!({"jsonrpc": "2.0", "id": 3,
-                   "error": {"code": REQUEST_FAILED, "message": message}})
-        );
+        assert_eq!(opened["result"], Value::Null);
+        assert_eq!(opened["id"], 3);
         let told = told.unwrap();
         assert_eq!(told["method"], "window/showMessage");
         assert_eq!(told["params"]["type"], 3);
-        assert_eq!(told["params"]["message"], message);
+        assert_eq!(
+            told["params"]["message"],
+            format!(
+                "No source to open: this step is implemented in the class com.example.LibSteps \
+                 of {}, whose source is not in a sources JAR beside it.",
+                jar.display()
+            )
+        );
 
         let own = answer(dir.path().join("Steps.kt").display().to_string());
         assert!(open_in(&own, Some(&cache)).is_none());

@@ -949,8 +949,9 @@ fn folding_ranges_are_declared_and_given_by_the_helper_from_the_open_text() {
 /// references: definitions by the line asked about, lenses by the file, and
 /// the uses of a step value, each from a file the test writes. The first
 /// request for the lenses of a concept file's copy is answered with
-/// nothing, as Gauge does when it gets it before the copy is open. Asked for
-/// the uses of `Crash {}`, it exits.
+/// nothing, as Gauge does when it gets it before the copy is open. A
+/// definition that is an error is first logged with its request's id and
+/// shown, as Gauge does. Asked for the uses of `Crash {}`, it exits.
 const REFERENCES_GAUGE: &str = r#"#!/bin/sh
 [ "$1" = --version ] && exit 0
 answer() {
@@ -971,7 +972,13 @@ while IFS= read -r line; do
       asked=$(printf '%s' "$body" | sed -n -E 's/.*"line":([0-9]+).*/\1/p')
       case "$body" in
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"definitionProvider\":true}}}" ;;
-        *'"method":"textDocument/definition"'*) from "definition-$asked.json" ;;
+        *'"method":"textDocument/definition"'*)
+          error=$(sed -n -E 's/.*"message":"([^"]*)".*/\1/p' "definition-$asked.json")
+          if [ -n "$error" ]; then
+            answer "{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{\"type\":4,\"message\":\"request #\\\"$(printf '%s' "$id" | tr -d '"')\\\": textDocument/definition: $error\"}}"
+            answer "{\"jsonrpc\":\"2.0\",\"method\":\"window/showMessage\",\"params\":{\"type\":1,\"message\":\"$error\"}}"
+          fi
+          from "definition-$asked.json" ;;
         *'"method":"textDocument/codeLens"'*'.gauge-kotlin-helper.cpt'*)
           if [ -e copy-asked ]; then from lenses-copy.json; else touch copy-asked; answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}"; fi ;;
         *'"method":"textDocument/codeLens"'*) from lenses-kotlin.json ;;
@@ -1116,10 +1123,15 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
     send(references(6, 20));
     assert_eq!(answer(6)["error"]["code"], -32802);
 
-    // None of the helper's own requests' answers reached Zed.
+    // None of the helper's own requests' answers reached Zed, nor what the
+    // daemon logged and showed about their errors.
     for message in &seen {
         assert!(
             message.get("method").is_some() || message["id"].is_u64(),
+            "{message}"
+        );
+        assert!(
+            message["method"] != "window/showMessage" && message["method"] != "window/logMessage",
             "{message}"
         );
     }

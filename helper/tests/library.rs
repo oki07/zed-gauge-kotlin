@@ -469,14 +469,13 @@ fn a_definition_inside_a_jar_opens_its_source_or_says_where_the_step_is() {
         } else {
             answer
         };
-        (answer, told)
+        (answer["result"].clone(), told)
     };
 
-    let (answer, told) = definition(
+    let (result, told) = definition(
         2,
         format!("file://{}!/com/example/LibSteps.kt", sources.display()),
     );
-    let result = &answer["result"];
     assert_eq!(told, None);
     let opened = result["uri"]
         .as_str()
@@ -496,33 +495,29 @@ fn a_definition_inside_a_jar_opens_its_source_or_says_where_the_step_is() {
     assert_eq!(fs::read_to_string(opened).unwrap(), source);
     assert_eq!(result["range"]["start"]["line"], 2);
 
-    // An error, not an empty answer, after which Zed would look for the
-    // step's references.
-    let (answer, told) = definition(
+    let (result, told) = definition(
         3,
         format!(
             "file://{}!/com/example/LibSteps.class",
             project.at(LIB).display()
         ),
     );
-    let message = format!(
-        "No source to open: this step is implemented in the class com.example.LibSteps of {}, \
-         whose source is not in a sources JAR beside it.",
-        project.at(LIB).display()
-    );
-    assert_eq!(answer.get("result"), None);
-    assert_eq!(answer["error"]["message"], message);
+    assert_eq!(result, Value::Null);
     let told = told.unwrap();
     assert_eq!(told["params"]["type"], 3);
-    assert_eq!(told["params"]["message"], message);
+    assert_eq!(
+        told["params"]["message"],
+        format!(
+            "No source to open: this step is implemented in the class com.example.LibSteps of \
+             {}, whose source is not in a sources JAR beside it.",
+            project.at(LIB).display()
+        )
+    );
 
     // A place in the project is passed on as the daemon gives it.
     let own = format!("file://{}/src/test/kotlin/Steps.kt", project.path.display());
-    let (answer, told) = definition(4, own.clone());
-    assert_eq!(
-        (answer["result"]["uri"].as_str(), told),
-        (Some(own.as_str()), None)
-    );
+    let (result, told) = definition(4, own.clone());
+    assert_eq!((result["uri"].as_str(), told), (Some(own.as_str()), None));
     helper.leave();
 }
 

@@ -6,7 +6,7 @@
 //! asked: the line, whose columns Gauge counts in another way (see
 //! [`columns`]), and the step typed on it (see [`completion`]). And the
 //! requests the helper sends the daemon itself, whose answers go to the
-//! helper and not to the editor.
+//! helper and not to the editor, nor do the daemon's notices about them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::Sender;
@@ -39,6 +39,10 @@ pub struct Session {
     /// where each answer goes, by the request's id.
     asked: HashMap<String, Sender<Value>>,
     next_asked: u64,
+    /// The error of each of the helper's own requests that the daemon
+    /// logged, by the request's id, until it is answered: the daemon may
+    /// show the error too, and the editor is not to see it.
+    failed: HashMap<String, String>,
     /// The editor asked the daemon to shut down or to exit.
     pub closing: bool,
     /// The running daemon has answered `initialize`.
@@ -184,24 +188,58 @@ impl Session {
         id
     }
 
-    /// Sends a message of the daemon's that answers one of the helper's own
-    /// requests where it is to go. False for any other message.
-    pub fn answer_to_helper(&mut self, body: &[u8]) -> bool {
+    /// Takes a message of the daemon's that is about one of the helper's own
+    /// requests: its answer, which is sent where it is to go, or a notice
+    /// of its error. Gauge logs a request's error with the request's id,
+    /// then, for a definition, shows the error without one, and then
+    /// answers. False for any other message.
+    pub fn for_helper(&mut self, body: &[u8]) -> bool {
         let Ok(message) = serde_json::from_slice::<Value>(body) else {
             return false;
         };
-        let Some(id) = message.get("id").and_then(Value::as_str) else {
-            return false;
-        };
-        if message.get("method").is_some() || !id.starts_with(ASKED_ID) {
-            return false;
+        let text = message["params"]["message"].as_str();
+        match (message.get("method").and_then(Value::as_str), text) {
+            (Some("window/logMessage"), Some(text)) => {
+                // `request #"<id>": <method>: <error>`
+                let Some(rest) = text.strip_prefix("request #\"") else {
+                    return false;
+                };
+                let Some((id, rest)) = rest.split_once("\": ") else {
+                    return false;
+                };
+                if !id.starts_with(ASKED_ID) {
+                    return false;
+                }
+                if let Some((_, error)) = rest.split_once(": ") {
+                    self.failed.insert(id.to_string(), error.to_string());
+                }
+                true
+            }
+            (Some("window/showMessage"), Some(text)) => {
+                let shown = self
+                    .failed
+                    .iter()
+                    .find(|(_, error)| *error == text)
+                    .map(|(id, _)| id.clone());
+                shown.is_some_and(|id| self.failed.remove(&id).is_some())
+            }
+            (Some(_), _) => false,
+            (None, _) => {
+                let Some(id) = message.get("id").and_then(Value::as_str) else {
+                    return false;
+                };
+                if !id.starts_with(ASKED_ID) {
+                    return false;
+                }
+                self.failed.remove(id);
+                // One whose asker is gone, as when the daemon it asked
+                // stopped, is dropped all the same.
+                if let Some(answer) = self.asked.remove(id) {
+                    let _ = answer.send(message);
+                }
+                true
+            }
         }
-        // One whose asker is gone, as when the daemon it asked stopped, is
-        // dropped all the same.
-        if let Some(answer) = self.asked.remove(id) {
-            let _ = answer.send(message);
-        }
-        true
     }
 
     /// The messages that bring a daemon started again to where the editor
@@ -238,6 +276,7 @@ impl Session {
     pub fn daemon_stopped(&mut self) -> Vec<Value> {
         self.ready = false;
         self.asked.clear();
+        self.failed.clear();
         let mut unanswered: Vec<Request> = self.pending.drain().map(|(_, r)| r).collect();
         unanswered.sort_by_key(|request| request.sent);
         unanswered
@@ -578,19 +617,61 @@ mod tests {
         let (other, _) = std::sync::mpsc::channel();
         assert_ne!(session.ask(other), id);
         let answer = json!({"jsonrpc": "2.0", "id": id, "result": [1]});
-        assert!(session.answer_to_helper(answer.to_string().as_bytes()));
+        assert!(session.for_helper(answer.to_string().as_bytes()));
         assert_eq!(answers.try_recv(), Ok(answer.clone()));
         // Asked once, answered once; a second answer is not the editor's
         // either.
-        assert!(session.answer_to_helper(answer.to_string().as_bytes()));
+        assert!(session.for_helper(answer.to_string().as_bytes()));
         for message in [
             json!({"jsonrpc": "2.0", "id": 3, "result": null}),
             json!({"jsonrpc": "2.0", "id": "3", "result": null}),
             json!({"jsonrpc": "2.0", "id": id, "method": "workspace/configuration"}),
             json!({"jsonrpc": "2.0", "method": "window/logMessage", "params": {}}),
         ] {
-            assert!(!session.answer_to_helper(message.to_string().as_bytes()));
+            assert!(!session.for_helper(message.to_string().as_bytes()));
         }
+    }
+
+    #[test]
+    fn the_error_the_daemon_shows_for_the_helper_s_own_request_is_not_the_editor_s() {
+        let mut session = Session::default();
+        let (sender, answers) = std::sync::mpsc::channel();
+        let id = session.ask(sender);
+        let error = "Step implementation not found for step : Fly to {} today";
+        let logged = json!({"jsonrpc": "2.0", "method": "window/logMessage", "params": {
+            "type": 4,
+            "message": format!("request #\"{id}\": textDocument/definition: {error}")}});
+        let shown = json!({"jsonrpc": "2.0", "method": "window/showMessage",
+                           "params": {"type": 1, "message": error}});
+        // As Gauge sends them, with another notice between.
+        assert!(session.for_helper(logged.to_string().as_bytes()));
+        let other = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                           "params": {"uri": "file:///p/a.spec", "diagnostics": []}});
+        assert!(!session.for_helper(other.to_string().as_bytes()));
+        assert!(session.for_helper(shown.to_string().as_bytes()));
+        let answer = json!({"jsonrpc": "2.0", "id": id, "error": {"code": 0, "message": error}});
+        assert!(session.for_helper(answer.to_string().as_bytes()));
+        assert_eq!(answers.try_recv(), Ok(answer));
+        // The same error shown for the editor's own request reaches it.
+        assert!(!session.for_helper(shown.to_string().as_bytes()));
+        let editors = json!({"jsonrpc": "2.0", "method": "window/logMessage", "params": {
+            "type": 4, "message": format!("request #3: textDocument/definition: {error}")}});
+        assert!(!session.for_helper(editors.to_string().as_bytes()));
+    }
+
+    #[test]
+    fn an_error_logged_for_the_helper_s_request_and_not_shown_is_forgotten_with_its_answer() {
+        let mut session = Session::default();
+        let (sender, _answers) = std::sync::mpsc::channel();
+        let id = session.ask(sender);
+        let logged = json!({"jsonrpc": "2.0", "method": "window/logMessage", "params": {
+            "type": 4, "message": format!("request #\"{id}\": textDocument/codeLens: boom")}});
+        assert!(session.for_helper(logged.to_string().as_bytes()));
+        let answer = json!({"jsonrpc": "2.0", "id": id, "error": {"code": 0, "message": "boom"}});
+        assert!(session.for_helper(answer.to_string().as_bytes()));
+        let shown = json!({"jsonrpc": "2.0", "method": "window/showMessage",
+                           "params": {"type": 1, "message": "boom"}});
+        assert!(!session.for_helper(shown.to_string().as_bytes()));
     }
 
     #[test]
@@ -605,6 +686,6 @@ mod tests {
             "no answer will come"
         );
         let late = json!({"jsonrpc": "2.0", "id": id, "result": null});
-        assert!(session.answer_to_helper(late.to_string().as_bytes()));
+        assert!(session.for_helper(late.to_string().as_bytes()));
     }
 }
