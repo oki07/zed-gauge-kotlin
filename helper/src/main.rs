@@ -34,6 +34,7 @@ mod log;
 mod lsp;
 mod preview;
 mod ranges;
+mod references;
 mod router;
 mod run;
 mod runner;

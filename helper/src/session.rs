@@ -4,9 +4,12 @@
 //! its latest text. Also the editor's requests that the daemon has not
 //! answered yet, since when they wait, and for a completion, where it was
 //! asked: the line, whose columns Gauge counts in another way (see
-//! [`columns`]), and the step typed on it (see [`completion`]).
+//! [`columns`]), and the step typed on it (see [`completion`]). And the
+//! requests the helper sends the daemon itself, whose answers go to the
+//! helper and not to the editor.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -19,6 +22,9 @@ use crate::completion::{self, Asked};
 /// name does not meet them.
 pub const REPLAY_INITIALIZE_ID: &str = "gauge-kotlin-helper:initialize";
 
+/// The start of the ids of the other requests the helper sends a daemon.
+const ASKED_ID: &str = "gauge-kotlin-helper:asked:";
+
 /// The error a request gets when the daemon stopped before answering it: the
 /// protocol's "the server cancelled the request", which Zed drops quietly.
 pub const SERVER_CANCELLED: i64 = -32802;
@@ -29,6 +35,10 @@ pub struct Session {
     initialized: bool,
     documents: BTreeMap<String, Document>,
     pending: HashMap<String, Request>,
+    /// The helper's own requests the running daemon has not answered yet:
+    /// where each answer goes, by the request's id.
+    asked: HashMap<String, Sender<Value>>,
+    next_asked: u64,
     /// The editor asked the daemon to shut down or to exit.
     pub closing: bool,
     /// The running daemon has answered `initialize`.
@@ -165,6 +175,35 @@ impl Session {
         Some(request)
     }
 
+    /// The id of a request the helper sends the daemon itself, whose answer
+    /// is to be sent to `answer`.
+    pub fn ask(&mut self, answer: Sender<Value>) -> String {
+        self.next_asked += 1;
+        let id = format!("{ASKED_ID}{}", self.next_asked);
+        self.asked.insert(id.clone(), answer);
+        id
+    }
+
+    /// Sends a message of the daemon's that answers one of the helper's own
+    /// requests where it is to go. False for any other message.
+    pub fn answer_to_helper(&mut self, body: &[u8]) -> bool {
+        let Ok(message) = serde_json::from_slice::<Value>(body) else {
+            return false;
+        };
+        let Some(id) = message.get("id").and_then(Value::as_str) else {
+            return false;
+        };
+        if message.get("method").is_some() || !id.starts_with(ASKED_ID) {
+            return false;
+        }
+        // One whose asker is gone, as when the daemon it asked stopped, is
+        // dropped all the same.
+        if let Some(answer) = self.asked.remove(id) {
+            let _ = answer.send(message);
+        }
+        true
+    }
+
     /// The messages that bring a daemon started again to where the editor
     /// left the one before: the editor's `initialize` under the helper's own
     /// id, whose answer the editor does not get, and, once that is answered,
@@ -193,9 +232,12 @@ impl Session {
     }
 
     /// Forgets the daemon that stopped, and gives an error answer for each
-    /// request of the editor's it left unanswered, oldest first.
+    /// request of the editor's it left unanswered, oldest first. The
+    /// helper's own requests are let go: their askers see that no answer
+    /// will come.
     pub fn daemon_stopped(&mut self) -> Vec<Value> {
         self.ready = false;
+        self.asked.clear();
         let mut unanswered: Vec<Request> = self.pending.drain().map(|(_, r)| r).collect();
         unanswered.sort_by_key(|request| request.sent);
         unanswered
@@ -526,5 +568,43 @@ mod tests {
         answer(&mut session, logged(1, "An error occurred."));
         answer(&mut session, logged(3, "Connection closed"));
         assert_eq!(session.last_logged_error, None);
+    }
+
+    #[test]
+    fn an_answer_to_the_helper_s_own_request_goes_to_the_helper_and_not_the_editor() {
+        let mut session = Session::default();
+        let (sender, answers) = std::sync::mpsc::channel();
+        let id = session.ask(sender);
+        let (other, _) = std::sync::mpsc::channel();
+        assert_ne!(session.ask(other), id);
+        let answer = json!({"jsonrpc": "2.0", "id": id, "result": [1]});
+        assert!(session.answer_to_helper(answer.to_string().as_bytes()));
+        assert_eq!(answers.try_recv(), Ok(answer.clone()));
+        // Asked once, answered once; a second answer is not the editor's
+        // either.
+        assert!(session.answer_to_helper(answer.to_string().as_bytes()));
+        for message in [
+            json!({"jsonrpc": "2.0", "id": 3, "result": null}),
+            json!({"jsonrpc": "2.0", "id": "3", "result": null}),
+            json!({"jsonrpc": "2.0", "id": id, "method": "workspace/configuration"}),
+            json!({"jsonrpc": "2.0", "method": "window/logMessage", "params": {}}),
+        ] {
+            assert!(!session.answer_to_helper(message.to_string().as_bytes()));
+        }
+    }
+
+    #[test]
+    fn the_helper_s_own_requests_are_let_go_when_the_daemon_stops() {
+        let mut session = Session::default();
+        let (sender, answers) = std::sync::mpsc::channel();
+        let id = session.ask(sender);
+        assert!(session.daemon_stopped().is_empty());
+        assert_eq!(
+            answers.recv(),
+            Err(std::sync::mpsc::RecvError),
+            "no answer will come"
+        );
+        let late = json!({"jsonrpc": "2.0", "id": id, "result": null});
+        assert!(session.answer_to_helper(late.to_string().as_bytes()));
     }
 }

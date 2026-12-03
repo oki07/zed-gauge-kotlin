@@ -13,11 +13,13 @@
 //! with every other diagnostic of its file ([`ranges`]); the code lenses
 //! that run or debug a specification, which Zed cannot carry out, left
 //! out ([`lenses`]); and the daemon's answer to `initialize`, which also
-//! declares the folding ranges that the helper gives itself ([`folding`]).
-//! The log shows each as received and as passed on. Requests for folding
-//! ranges, and the editor's requests about
-//! a Kotlin document, are answered by the helper and do not reach the
-//! daemon.
+//! declares the folding ranges and the references that the helper gives
+//! itself ([`folding`], [`references`]). The log shows each as received and
+//! as passed on. Requests for folding ranges, and the editor's requests
+//! about a Kotlin document, are answered by the helper and do not reach the
+//! daemon. A request for references is answered by the helper from what it
+//! asks the daemon itself, under ids of its own whose answers the editor
+//! does not get.
 //!
 //! When the daemon stops without the editor having asked it to, the helper
 //! answers the requests it left unanswered with an error, starts it again
@@ -62,8 +64,9 @@ use crate::lenses;
 use crate::library::{self, Told};
 use crate::log::Log;
 use crate::ranges;
+use crate::references;
 use crate::router::uri_of;
-use crate::session::{REPLAY_INITIALIZE_ID, Session};
+use crate::session::{REPLAY_INITIALIZE_ID, SERVER_CANCELLED, Session};
 use crate::version;
 
 /// How long the daemon is given to exit by itself after the editor has
@@ -673,7 +676,7 @@ fn from_editor(
 /// to the daemon. Notes what the message changes in the project's Kotlin
 /// files.
 fn from_editor_one(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     kotlin: &KotlinFiles,
     to_editor: &mut ToEditor,
     message: &Message,
@@ -695,9 +698,71 @@ fn from_editor_one(
                 log.line(&format!("writing to the editor failed: {error}"));
             }
         }
+        None if value["method"] == "textDocument/references" && value.get("id").is_some() => {
+            log.line(&format!("zed -> helper {}", logged(&message.body)));
+            find_uses(shared, to_editor, value.clone(), log);
+        }
         None => pass_to_daemon(shared, message, log),
     }
     kotlin.note(&value, to_editor);
+}
+
+/// Answers the editor's request for references, away from its other
+/// messages, with what the helper asks the daemon ([`references`]).
+fn find_uses(shared: &Arc<Shared>, to_editor: &ToEditor, request: Value, log: &Log) {
+    let shared = Arc::clone(shared);
+    let mut to_editor = to_editor.clone();
+    let log = log.clone();
+    thread::spawn(move || {
+        let mut daemon = Asking {
+            shared: &shared,
+            log: &log,
+        };
+        let id = &request["id"];
+        let answer = match references::uses(&mut daemon, &request["params"]) {
+            Some(uses) => json!({"jsonrpc": "2.0", "id": id, "result": uses}),
+            None => json!({"jsonrpc": "2.0", "id": id, "error": {
+                "code": SERVER_CANCELLED,
+                "message": "Gauge stopped before it answered this request",
+            }}),
+        };
+        if let Err(error) = send(&mut to_editor, &answer, "helper -> zed", &log) {
+            log.line(&format!("writing to the editor failed: {error}"));
+        }
+    });
+}
+
+/// The running daemon, asked by the helper itself.
+struct Asking<'a> {
+    shared: &'a Shared,
+    log: &'a Log,
+}
+
+impl references::Daemon for Asking<'_> {
+    fn ask(&mut self, method: &str, params: Value) -> Option<Value> {
+        let (answer, answered) = mpsc::channel();
+        {
+            // Held while the request is noted and sent, as the editor's
+            // are, so that it is either let go with the daemon that stopped
+            // or sent to the next one.
+            let mut to_daemon = lock(&self.shared.to_daemon);
+            let daemon = to_daemon.as_mut()?;
+            let id = lock(&self.shared.state).session.ask(answer);
+            let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            send(daemon, &request, "helper -> gauge", self.log).ok()?;
+        }
+        answered.recv().ok()
+    }
+
+    fn tell(&mut self, method: &str, params: Value) {
+        let notice = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        if let Some(daemon) = lock(&self.shared.to_daemon).as_mut()
+            && let Err(error) = send(daemon, &notice, "helper -> gauge", self.log)
+        {
+            self.log
+                .line(&format!("writing to the daemon failed: {error}"));
+        }
+    }
 }
 
 /// Passes one of the editor's messages to the daemon, and notes what it
@@ -811,6 +876,10 @@ fn pass_on(
     shared: &Shared,
     log: &Log,
 ) -> io::Result<()> {
+    if lock(&shared.state).session.answer_to_helper(&message.body) {
+        log.line(&format!("gauge -> helper {}", logged(&message.body)));
+        return Ok(());
+    }
     let answered = lock(&shared.state).session.note_from_daemon(&message.body);
     if let Some(request) = &answered
         && let Some(asked) = &request.completion
@@ -833,6 +902,7 @@ fn pass_on(
         && request.method == "initialize"
         && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
         && folding::declare(&mut answer)
+        && references::declare(&mut answer)
     {
         log.line(&format!(
             "gauge -> helper {} (answered in {} ms)",

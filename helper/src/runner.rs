@@ -8,7 +8,8 @@
 //! The steps of the project's libraries are those the `lsp` helper read
 //! from the classpath ([`crate::library`]), taken again whenever it reads
 //! them again. A library step's place is inside its JAR, which the `lsp`
-//! helper turns into what Zed can open; such a step is not renamed.
+//! helper turns into what Zed can open; asked for the steps in that place,
+//! the runner gives them; such a step is not renamed.
 //!
 //! It runs no step: specifications are run by `gauge run` with Gauge's own
 //! Java runner. It exits when the daemon asks it to, or when the daemon is
@@ -331,8 +332,9 @@ impl Runner for Service {
         request: Request<StepPositionsRequest>,
     ) -> Result<Response<StepPositionsResponse>, Status> {
         let started = Instant::now();
-        let file = PathBuf::from(request.into_inner().file_path);
-        let step_positions: Vec<StepPosition> = self
+        let path = request.into_inner().file_path;
+        let file = PathBuf::from(&path);
+        let mut step_positions: Vec<StepPosition> = self
             .index()
             .steps_in(&file)
             .iter()
@@ -341,6 +343,17 @@ impl Runner for Service {
                 span: Some(span(entry.function)),
             })
             .collect();
+        // A library's file, as its steps' places name it: so the lenses of
+        // the place a library step's definition gives tell the step's texts.
+        step_positions.extend(
+            self.library()
+                .into_iter()
+                .filter(|step| step.location == path)
+                .map(|step| StepPosition {
+                    step_value: step.value,
+                    span: Some(span(step.range)),
+                }),
+        );
         self.answered(
             &format!(
                 "GetStepPositions {}: {}",

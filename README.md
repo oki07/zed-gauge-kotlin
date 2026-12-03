@@ -166,6 +166,17 @@ lines above one, or go to definition shows that the step has no
 implementation, or lands on the line where the heading was when the
 file was last saved.
 
+To find where a step is used, put the caret on its line and choose Find
+All References (`alt-shift-f12`, or in the editor's context menu). Zed
+lists every use of the step in the specifications and concepts, whatever
+its parameters' values: on a step that uses a concept, every use of that
+concept, also inside other concepts; on a step with no implementation,
+every use of the same text; on a step whose Kotlin or library function
+has several texts, the uses of each of them. On a line that is not a
+step, nothing is listed. Gauge finds the uses in the saved files: save a
+file to have its new steps found, and to have the list show them where
+they now are.
+
 A step that has neither an implementation nor a concept is underlined as
 an error, in specifications and in concepts; its diagnostic carries a
 Kotlin function to start from. The underline covers the step's line, not

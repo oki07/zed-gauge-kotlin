@@ -213,9 +213,10 @@ impl Editor {
                          "params": {"rootUri": format!("file://{}", opened.root.display()),
                                     "capabilities": {}}}));
         let answer = self.answer(0);
+        // References too: Zed takes no registration for them later.
         assert_eq!(
             answer["result"]["capabilities"],
-            json!({"textDocumentSync": 1})
+            json!({"textDocumentSync": 1, "referencesProvider": true})
         );
         self.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
         let watcher = self.registration("workspace/didChangeWatchedFiles");
@@ -391,6 +392,22 @@ fn each_project_below_the_opened_folder_gets_its_own_daemon_in_its_folder() {
                        "params": {"query": ""}}),
     );
     assert_eq!(editor.answer(8)["result"], "answered in kotlin");
+    // References, declared to Zed when it started the helper: answered in
+    // the project of the document, by its helper, which asks its daemon
+    // for the step's definition (here no place, so no uses).
+    editor.send(
+        json!({"jsonrpc": "2.0", "id": 9, "method": "textDocument/references",
+                       "params": {"textDocument": {"uri": b},
+                                  "position": {"line": 0, "character": 0},
+                                  "context": {"includeDeclaration": true}}}),
+    );
+    assert_eq!(editor.answer(9)["result"], json!([]));
+    assert!(received(&java).iter().any(|message| {
+        message["method"] == "textDocument/definition"
+            && message["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("gauge-kotlin-helper:"))
+    }));
 
     // The two daemons' own requests reach Zed under ids and registration
     // ids of their own, and the answers reach the daemon that asked.

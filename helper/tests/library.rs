@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use gauge_messages::runner_client::RunnerClient;
 use gauge_messages::{
     KillProcessRequest, ProtoStepValue, RefactorRequest, StepNameRequest, StepNamesRequest,
-    StepValidateRequest,
+    StepPositionsRequest, StepValidateRequest,
 };
 use serde_json::{Value, json};
 
@@ -469,13 +469,14 @@ fn a_definition_inside_a_jar_opens_its_source_or_says_where_the_step_is() {
         } else {
             answer
         };
-        (answer["result"].clone(), told)
+        (answer, told)
     };
 
-    let (result, told) = definition(
+    let (answer, told) = definition(
         2,
         format!("file://{}!/com/example/LibSteps.kt", sources.display()),
     );
+    let result = &answer["result"];
     assert_eq!(told, None);
     let opened = result["uri"]
         .as_str()
@@ -495,29 +496,33 @@ fn a_definition_inside_a_jar_opens_its_source_or_says_where_the_step_is() {
     assert_eq!(fs::read_to_string(opened).unwrap(), source);
     assert_eq!(result["range"]["start"]["line"], 2);
 
-    let (result, told) = definition(
+    // An error, not an empty answer, after which Zed would look for the
+    // step's references.
+    let (answer, told) = definition(
         3,
         format!(
             "file://{}!/com/example/LibSteps.class",
             project.at(LIB).display()
         ),
     );
-    assert_eq!(result, Value::Null);
+    let message = format!(
+        "No source to open: this step is implemented in the class com.example.LibSteps of {}, \
+         whose source is not in a sources JAR beside it.",
+        project.at(LIB).display()
+    );
+    assert_eq!(answer.get("result"), None);
+    assert_eq!(answer["error"]["message"], message);
     let told = told.unwrap();
     assert_eq!(told["params"]["type"], 3);
-    assert_eq!(
-        told["params"]["message"],
-        format!(
-            "No source to open: this step is implemented in the class com.example.LibSteps of \
-             {}, whose source is not in a sources JAR beside it.",
-            project.at(LIB).display()
-        )
-    );
+    assert_eq!(told["params"]["message"], message);
 
     // A place in the project is passed on as the daemon gives it.
     let own = format!("file://{}/src/test/kotlin/Steps.kt", project.path.display());
-    let (result, told) = definition(4, own.clone());
-    assert_eq!((result["uri"].as_str(), told), (Some(own.as_str()), None));
+    let (answer, told) = definition(4, own.clone());
+    assert_eq!(
+        (answer["result"]["uri"].as_str(), told),
+        (Some(own.as_str()), None)
+    );
     helper.leave();
 }
 
@@ -592,6 +597,20 @@ async fn the_runner_answers_with_the_library_steps_the_lsp_helper_read() {
         format!("{}!/com/example/LibSteps.class", project.at(LIB).display())
     );
     assert_eq!(place.span.unwrap().start, 11);
+    // The steps in that place, as Gauge asks for the lenses of a file.
+    let positions = client
+        .get_step_positions(StepPositionsRequest {
+            file_path: place.file_name.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .step_positions;
+    let positions: Vec<_> = positions
+        .iter()
+        .map(|position| (position.step_value.as_str(), position.span.unwrap().start))
+        .collect();
+    assert_eq!(positions, [("Greet {}", 10), ("Count {} things", 11)]);
     let refused = client
         .refactor(RefactorRequest {
             old_step_value: Some(ProtoStepValue {

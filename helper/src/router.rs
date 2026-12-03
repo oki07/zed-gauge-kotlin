@@ -12,7 +12,9 @@
 //! in a folder that is a project. When that daemon has answered
 //! `initialize`, the helper gives Zed its features for the documents under
 //! the project's folder (`client/registerCapability`), and from then on
-//! passes each of Zed's messages to the project it is about.
+//! passes each of Zed's messages to the project it is about. References are
+//! the exception: Zed takes no registration for them after it started the
+//! server, so the helper declares them in its answer to `initialize`.
 //!
 //! A project is looked for when a document opens and when Zed reports that a
 //! manifest.json was made or changed, so a project made while Zed is open is
@@ -162,7 +164,10 @@ impl Router {
         match method {
             "initialize" => {
                 let answer = json!({"jsonrpc": "2.0", "id": message["id"], "result": {
-                    "capabilities": {"textDocumentSync": TEXT_DOCUMENT_SYNC_FULL},
+                    "capabilities": {
+                        "textDocumentSync": TEXT_DOCUMENT_SYNC_FULL,
+                        "referencesProvider": true,
+                    },
                 }});
                 let mut state = lock(&self.state);
                 if let Some(root) = message["params"]["rootUri"].as_str().and_then(path_of) {
@@ -740,7 +745,7 @@ fn register_request(
         .flatten()
         .filter(|(name, value)| match name.as_str() {
             _ if matches!(value, Value::Null | Value::Bool(false)) => false,
-            "workspaceSymbolProvider" => false,
+            "workspaceSymbolProvider" | "referencesProvider" => false,
             "textDocumentSync" => **value != TEXT_DOCUMENT_SYNC_FULL,
             name => !FEATURES.iter().any(|(given, _)| *given == name),
         })
@@ -952,6 +957,7 @@ mod tests {
             "workspaceSymbolProvider": true,
             "hoverProvider": false,
             "referencesProvider": true,
+            "signatureHelpProvider": {},
         });
         let (request, left_out) =
             register_request(2, Path::new("/opened/project"), &capabilities, true);
@@ -972,7 +978,8 @@ mod tests {
         );
         assert_eq!(registrations[2]["method"], "workspace/symbol");
         assert_eq!(registrations.len(), 3);
-        assert_eq!(left_out, ["referencesProvider"]);
+        // References are declared to Zed when it starts the helper.
+        assert_eq!(left_out, ["signatureHelpProvider"]);
 
         let (request, _) = register_request(3, Path::new("/opened/other"), &capabilities, false);
         assert_eq!(

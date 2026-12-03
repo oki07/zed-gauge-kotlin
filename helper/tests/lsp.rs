@@ -921,7 +921,7 @@ fn folding_ranges_are_declared_and_given_by_the_helper_from_the_open_text() {
     );
     assert_eq!(
         answer(1)["result"]["capabilities"],
-        serde_json::json!({"foldingRangeProvider": true})
+        serde_json::json!({"foldingRangeProvider": true, "referencesProvider": true})
     );
     let uri = format!("file://{}/specs/a.spec", project.display());
     send(
@@ -943,4 +943,211 @@ fn folding_ranges_are_declared_and_given_by_the_helper_from_the_open_text() {
     let received = fs::read_to_string(project.join("received")).unwrap();
     assert!(received.contains("textDocument/didOpen"), "{received}");
     assert!(!received.contains("foldingRange"), "{received}");
+}
+
+/// A `gauge` that answers as Gauge's daemon does on the way to a step's
+/// references: definitions by the line asked about, lenses by the file, and
+/// the uses of a step value, each from a file the test writes. The first
+/// request for the lenses of a concept file's copy is answered with
+/// nothing, as Gauge does when it gets it before the copy is open. Asked for
+/// the uses of `Crash {}`, it exits.
+const REFERENCES_GAUGE: &str = r#"#!/bin/sh
+[ "$1" = --version ] && exit 0
+answer() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"
+}
+from() {
+  answer "$(sed -e "s/\"ID\"/$id/" "$1")"
+}
+length=0
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  case "$line" in
+    Content-Length:*) length=${line#Content-Length: } ;;
+    "")
+      body=$(dd bs=1 count="$length" 2>/dev/null)
+      printf '%s\n' "$body" >> received
+      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+      asked=$(printf '%s' "$body" | sed -n -E 's/.*"line":([0-9]+).*/\1/p')
+      case "$body" in
+        *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"definitionProvider\":true}}}" ;;
+        *'"method":"textDocument/definition"'*) from "definition-$asked.json" ;;
+        *'"method":"textDocument/codeLens"'*'.gauge-kotlin-helper.cpt'*)
+          if [ -e copy-asked ]; then from lenses-copy.json; else touch copy-asked; answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}"; fi ;;
+        *'"method":"textDocument/codeLens"'*) from lenses-kotlin.json ;;
+        *'"method":"gauge/stepReferences"'*'Crash'*) exit 1 ;;
+        *'"method":"gauge/stepReferences"'*)
+          word=$(printf '%s' "$body" | sed -n -E 's/.*"params":\["([A-Za-z]+).*/\1/p')
+          from "uses-$word.json" ;;
+      esac ;;
+  esac
+done
+"#;
+
+#[test]
+fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir_all(project.join("specs")).unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
+    let concept_text = "# Start\n\n* Go\n\n# Count <a> as <b>\n\n* Go\n";
+    fs::write(project.join("specs/c.cpt"), concept_text).unwrap();
+    let uri = |path: &str| format!("file://{}/{path}", project.display());
+    let spec = uri("specs/a.spec");
+    let kotlin = uri("src/test/kotlin/Steps.kt");
+    let concept = uri("specs/c.cpt");
+    let copy = format!("{concept}.gauge-kotlin-helper.cpt");
+    let place = |uri: &str, line: u64| {
+        json!({"uri": uri, "range": {"start": {"line": line, "character": 0},
+                                     "end": {"line": line, "character": 20}}})
+    };
+    let lens = |uri: &str, line: u64, value: &str| {
+        json!({"range": {"start": {"line": line, "character": 0},
+                         "end": {"line": line, "character": 14}},
+               "command": {"title": "1 reference(s)", "command": "gauge.showReferences",
+                           "arguments": [uri, {"line": line, "character": 0}, value]}})
+    };
+    let write = |name: &str, mut answer: Value| {
+        answer["jsonrpc"] = json!("2.0");
+        answer["id"] = json!("ID");
+        fs::write(project.join(name), answer.to_string()).unwrap();
+    };
+    write(
+        "definition-4.json",
+        json!({"error": {"code": 0,
+                         "message": "Step implementation not found for step : Fly to {} today"}}),
+    );
+    write(
+        "definition-7.json",
+        json!({"result": {"uri": kotlin, "range": {"start": {"line": 8, "character": 4},
+                                                   "end": {"line": 11, "character": 5}}}}),
+    );
+    write("definition-18.json", json!({"result": place(&concept, 4)}));
+    write(
+        "definition-20.json",
+        json!({"error": {"code": 0,
+                         "message": "Step implementation not found for step : Crash {}"}}),
+    );
+    write("definition-0.json", json!({"result": null}));
+    write(
+        "lenses-kotlin.json",
+        json!({"result": [lens(&kotlin, 3, "Another step"),
+                          lens(&kotlin, 8, "Remember the word {}"),
+                          lens(&kotlin, 8, "Note the word {}")]}),
+    );
+    write(
+        "lenses-copy.json",
+        json!({"result": [lens(&copy, 0, "Start"), lens(&copy, 4, "Count {} as {}")]}),
+    );
+    write(
+        "uses-Fly.json",
+        json!({"result": [place(&spec, 4), place(&spec, 5)]}),
+    );
+    write("uses-Remember.json", json!({"result": [place(&spec, 7)]}));
+    write("uses-Note.json", json!({"result": [place(&spec, 8)]}));
+    write(
+        "uses-Count.json",
+        json!({"result": [place(&spec, 18), place(&concept, 9)]}),
+    );
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), REFERENCES_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    let mut seen = Vec::new();
+    let mut answer = |id: u64| loop {
+        let message: Value = serde_json::from_str(&read_frame(&mut output)).unwrap();
+        seen.push(message.clone());
+        if message["id"] == id && message.get("method").is_none() {
+            return message;
+        }
+    };
+    send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"capabilities": {}}}));
+    assert_eq!(
+        answer(1)["result"]["capabilities"]["referencesProvider"],
+        true
+    );
+    send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    let references = |id: u64, line: u64| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/references",
+               "params": {"textDocument": {"uri": spec},
+                          "position": {"line": line, "character": 3},
+                          "context": {"includeDeclaration": true}}})
+    };
+
+    // A step with no implementation, by the value in its definition's error.
+    send(references(2, 4));
+    assert_eq!(
+        answer(2)["result"],
+        json!([place(&spec, 4), place(&spec, 5)])
+    );
+    // A Kotlin step, by the lenses where its function starts: both texts.
+    send(references(3, 7));
+    assert_eq!(
+        answer(3)["result"],
+        json!([place(&spec, 7), place(&spec, 8)])
+    );
+    // A concept, by the lens on its heading in a copy of its saved file.
+    send(references(4, 18));
+    assert_eq!(
+        answer(4)["result"],
+        json!([place(&spec, 18), place(&concept, 9)])
+    );
+    // A line that is not a step.
+    send(references(5, 0));
+    assert_eq!(answer(5)["result"], json!([]));
+    // The daemon stops on the way: the request is answered all the same.
+    send(references(6, 20));
+    assert_eq!(answer(6)["error"]["code"], -32802);
+
+    // None of the helper's own requests' answers reached Zed.
+    for message in &seen {
+        assert!(
+            message.get("method").is_some() || message["id"].is_u64(),
+            "{message}"
+        );
+    }
+    drop(input);
+    helper.wait().unwrap();
+    let received: Vec<Value> = fs::read_to_string(project.join("received"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        !received
+            .iter()
+            .any(|m| m["method"] == "textDocument/references"),
+        "Gauge declares no references"
+    );
+    let copy_opened = received
+        .iter()
+        .find(|m| m["method"] == "textDocument/didOpen")
+        .unwrap();
+    assert_eq!(
+        copy_opened["params"]["textDocument"],
+        json!({"uri": copy, "languageId": "gauge", "version": 0, "text": concept_text})
+    );
+    assert!(
+        received
+            .iter()
+            .any(|m| m["method"] == "textDocument/didClose"
+                && m["params"]["textDocument"]["uri"] == copy)
+    );
 }
