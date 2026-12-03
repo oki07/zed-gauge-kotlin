@@ -81,7 +81,7 @@ pub fn unsaved<'a>(
     documents: impl Iterator<Item = (&'a str, &'a str)>,
     root: &Path,
 ) -> Vec<String> {
-    // Zed ends lines with `\n` in what it sends, whatever the file has.
+    // A file's `\r\n` may reach the helper as `\n`: they count as one.
     let lines = |text: &str| text.replace("\r\n", "\n");
     documents
         .filter(|(uri, _)| language(uri).is_some())
