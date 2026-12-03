@@ -516,9 +516,12 @@ when none does. Three more entries there run more than one specification:
   for each processor core of the computer. Gauge starts no more streams
   than it has specifications to hand out, and hands out a specification
   with a data table once for each row. Each stream is a runner of its
-  own that takes the next specification when it is done with one, and
-  each line of the output starts with the stream that wrote it, such as
-  `[runner:  2]`.
+  own that takes the next specification when it is done with one. The
+  heading of each specification and scenario in the output starts with
+  the stream that ran it, such as `[runner:  2]`; the rows of a data
+  table, printed above the scenario that ran with them, do not, nor do
+  the lines Gauge prints before the streams start and after they end,
+  such as the counts.
 
 One more entry, "Gauge: rerun failed", runs `gauge run --failed`: Gauge
 runs again only what failed in the project's last run, however that run
@@ -527,8 +530,12 @@ Gauge keeps each failed scenario as its file and the line of its
 heading, so after lines are added or removed above a failed scenario
 the rerun runs whichever scenario now holds that line, or nothing when
 none does, and can then succeed without running the scenario that
-failed. When the last run had no failure, Gauge says "No failed tests
-found." and the task fails.
+failed. A scenario run once for each row of a data table, the
+specification's or the scenario's own, is kept as failed only when the
+last row it ran with failed: when a row failed and a later row passed,
+Gauge keeps no failure for it. When Gauge keeps none from the last run,
+it says "No failed tests found." and the task fails, also after that
+run failed.
 
 Zed gives a task only the open file, not the files marked in the project
 panel, so several files marked there cannot be run together.
@@ -1026,6 +1033,12 @@ and a dark one for example, an entry of its own.
 - Once Zed's message that Gauge stopped has closed, nothing on screen
   says that it is stopped: the underlines it gave stay as they were.
 
+- A build wrapper (`mvnw`, `gradlew`) is used only when it is in the
+  Gauge project's folder, beside its `manifest.json`. One in a folder
+  above, as in a Gradle build of several projects with the Gauge project
+  as one of them, is not: the build tool on `PATH` builds the project and
+  gives its classpath. When there is none, a run stops and says that the
+  tool could not be run, and the steps of libraries are not known.
 - A `<specsDir>` set for Gauge's Maven plugin in the project's `pom.xml`
   takes the place of the run's `-DspecsDir=pom.xml`: a build with
   `gauge:validate` bound to it then checks those specifications and
