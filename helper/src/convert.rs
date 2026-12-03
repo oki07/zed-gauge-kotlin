@@ -38,9 +38,9 @@ const CONVERSIONS: &[Conversion] = &[Conversion {
 const KIND: &str = "refactor.rewrite";
 
 /// The helper's code actions for the editor's `textDocument/codeAction`
-/// request `request` on a document whose text is `text`: one for each
-/// parameter that holds the request's whole range, its delimiters
-/// included, in a specification (`.spec`) or a concept file (`.cpt`).
+/// request `request` on a document whose text is `text`: one when a closed
+/// parameter holds the request's whole range, its delimiters included, in a
+/// specification (`.spec`) or a concept file (`.cpt`).
 pub fn actions(request: &Value, text: &str) -> Vec<Value> {
     let params = &request["params"];
     let Some(uri) = params["textDocument"]["uri"].as_str() else {
@@ -107,7 +107,7 @@ pub fn answer(answer: &mut Value, actions: &[Value]) -> bool {
     true
 }
 
-/// The innermost node of `kind` from `node` down that holds the range from
+/// The first node of `kind` from `node` down that holds the range from
 /// `start` to `end`, its ends included: the caret right before a
 /// parameter's opening delimiter or right after its closing one is in it.
 fn holding<'t>(node: Node<'t>, start: Point, end: Point, kind: &str) -> Option<Node<'t>> {
