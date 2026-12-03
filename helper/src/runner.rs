@@ -458,12 +458,12 @@ impl Runner for Service {
     ) -> Result<Response<FileDiff>, Status> {
         let started = Instant::now();
         let request = request.into_inner();
-        let mut index = self.index();
+        let index = self.index();
         let path = Path::new(&request.implementation_file_path);
         let written = if !request.implementation_file_path.is_empty() && index.has(path) {
-            add_to_source(&mut index, path, &request.codes)
+            add_to_source(&index, path, &request.codes)
         } else {
-            add_to_new_source(&mut index, &request.codes)
+            add_to_new_source(&index, &request.codes)
         };
         drop(index);
         match written {
@@ -518,15 +518,11 @@ impl Runner for Service {
 
 /// The functions `codes` added to the project's Kotlin source at `path`,
 /// to its text as the editor has it while it is open.
-fn add_to_source(index: &mut Index, path: &Path, codes: &[String]) -> Result<FileDiff, String> {
+fn add_to_source(index: &Index, path: &Path, codes: &[String]) -> Result<FileDiff, String> {
     let text = index
         .text(path)
         .ok_or_else(|| format!("{} cannot be read", path.display()))?;
-    let steps: Vec<Range> = index
-        .steps_in(path)
-        .iter()
-        .map(|entry| entry.function)
-        .collect();
+    let steps = index.step_functions(path);
     let insertion = stub::add(&text, &steps, &index.step_annotation(path), codes)?;
     Ok(FileDiff {
         file_path: path.to_string_lossy().into_owned(),
@@ -541,14 +537,14 @@ fn add_to_source(index: &mut Index, path: &Path, codes: &[String]) -> Result<Fil
 /// named as the file: `StepImplementation.kt`, else `StepImplementation1.kt`
 /// and so on, in the folder that holds the most step functions, in its
 /// package; `src/test/kotlin` when the project implements no step.
-fn add_to_new_source(index: &mut Index, codes: &[String]) -> Result<FileDiff, String> {
+fn add_to_new_source(index: &Index, codes: &[String]) -> Result<FileDiff, String> {
     let mut functions: BTreeMap<PathBuf, (usize, PathBuf)> = BTreeMap::new();
-    for entry in &index.steps().entries {
-        if let Some(folder) = entry.file.parent() {
+    for file in index.step_files() {
+        if let Some(folder) = file.parent() {
             functions
                 .entry(folder.to_path_buf())
-                .or_insert((0, entry.file.clone()))
-                .0 += 1;
+                .or_insert((0, file.clone()))
+                .0 += index.step_functions(&file).len();
         }
     }
     let most = functions.values().map(|(count, _)| *count).max();

@@ -241,6 +241,11 @@ async fn writes_a_suggested_function_into_a_source_or_a_new_one() {
         "package example\n\nobject Texts\n",
     )
     .unwrap();
+    // A source whose step text cannot be read is offered.
+    let unread = project.join("src/test/kotlin/example/Unread.kt");
+    let unread_text = "package example\n\nimport com.thoughtworks.gauge.Step\n\nclass Unread {\n    \
+                       @Step(JavaTexts.FROM_JAVA)\n    fun fromJava() {\n    }\n}\n";
+    fs::write(&unread, unread_text).unwrap();
     let (mut child, port) = start(Command::new(HELPER).arg("runner"), &project);
     let mut runner = connect(port).await;
 
@@ -249,7 +254,21 @@ async fn writes_a_suggested_function_into_a_source_or_a_new_one() {
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(files.implementation_file_paths, [file.to_string_lossy()]);
+    assert_eq!(
+        files.implementation_file_paths,
+        [file.to_string_lossy(), unread.to_string_lossy()]
+    );
+    // A function goes after its step function there too.
+    let diff = runner
+        .implement_stub(StubImplementationCodeRequest {
+            implementation_file_path: unread.to_string_lossy().into(),
+            codes: vec!["\n\t@Step(\"Go\")\n\tfun go() {\n\t}".into()],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let span = diff.text_diffs[0].span.unwrap();
+    assert_eq!((span.start, span.start_char), (7, 5));
 
     let mut asked = validate("Pay {} now");
     asked.step_value.as_mut().unwrap().parameterized_step_value = "Pay <amount> now".into();

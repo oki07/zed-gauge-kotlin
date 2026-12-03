@@ -263,14 +263,24 @@ impl Index {
         }
     }
 
-    /// The sources that implement at least one step, as the index names
+    /// The sources with at least one step function, a function annotated
+    /// with `@Step`, also one whose text cannot be read, as the index names
     /// them.
-    pub fn step_files(&mut self) -> BTreeSet<PathBuf> {
-        self.steps()
-            .entries
+    pub fn step_files(&self) -> BTreeSet<PathBuf> {
+        self.files
             .iter()
-            .map(|entry| entry.file.clone())
+            .filter(|(_, facts)| !facts.annotations.is_empty())
+            .map(|(path, _)| path.clone())
             .collect()
+    }
+
+    /// The step functions of the source at `path`, each from its first
+    /// annotation to its end.
+    pub fn step_functions(&self, path: &Path) -> Vec<Range> {
+        self.own(path)
+            .and_then(|path| self.files.get(&path))
+            .map(|facts| facts.annotations.iter().map(|a| a.function).collect())
+            .unwrap_or_default()
     }
 
     /// The package of the source at `path`, its names in order; empty for

@@ -210,9 +210,10 @@ instead. Zed's `go_to_definition_fallback` setting, `"none"`, turns that
 off.
 
 A step that has neither an implementation nor a concept is underlined as
-an error, in specifications and in concepts. Zed shows the Kotlin
-function Gauge suggests for it in brackets after the message, and a
-quick fix writes that function into a Kotlin file ([Creating a step
+an error, in specifications and in concepts. Zed's diagnostics view
+shows the Kotlin function Gauge suggests for it in brackets after the
+message, and a quick fix writes that function into a Kotlin file
+([Creating a step
 implementation](#creating-a-step-implementation)). The underline covers
 the step's line, not a table under it. Gauge checks the steps of a concept where a
 specification uses that concept, so a step in a concept that no
@@ -500,7 +501,8 @@ is saved, and the place of the function is found in the file as last
 saved, so save a Kotlin file with unsaved changes before adding a
 function to it. Specifications and concepts are not changed, and
 their unsaved edits are kept. The list names at most ten files, by name;
-a file with no step function yet is not listed. When two listed files
+a file with no `@Step` function yet is not listed; one whose step text
+cannot be read is. When two listed files
 have the same name, their paths from the project's folder tell them
 apart. Nothing is offered for a step with no text.
 
