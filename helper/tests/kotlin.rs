@@ -214,3 +214,83 @@ fn a_step_text_that_cannot_be_read_is_warned_about_until_it_can() {
     let received = fs::read_to_string(project.join("received")).unwrap();
     assert!(received.contains("\"version\":2"), "{received}");
 }
+
+#[test]
+fn a_step_function_whose_parameters_do_not_match_a_text_is_an_error_until_it_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let mismatching = "import com.thoughtworks.gauge.Step\n\nclass Steps {\n    \
+                       @Step(JavaTexts.FROM_JAVA)\n    fun a() {}\n\n    \
+                       @Step(\"Remember the word <word>\", \"Note the word\")\n    \
+                       fun remember(word: String) {}\n\n    \
+                       @Step(\"The word <word> has <count> vowels.\")\n    \
+                       fun vowels(word: String) {}\n}\n";
+    let project = project(dir.path(), mismatching);
+    let file = project.join("src/test/kotlin/Steps.kt");
+    let mut helper = Helper::start(dir.path(), &project);
+    helper.send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+    helper.read_until(|m| m["id"] == 1);
+    helper.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+
+    // Published for the file, which is not open, with the warning, in the
+    // order of the file.
+    let message = helper.read_until(|m| diagnostics_of(m, &file).is_some());
+    let diagnostics = diagnostics_of(&message, &file).unwrap();
+    assert_eq!(
+        diagnostics,
+        [
+            json!({"range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 30}},
+                   "severity": 2, "source": "Gauge",
+                   "message": "This step text cannot be read: JavaTexts.FROM_JAVA is not a const val \
+                               of this project's Kotlin files. Steps that use it will be shown as \
+                               undefined."}),
+            json!({"range": {"start": {"line": 7, "character": 16}, "end": {"line": 7, "character": 30}},
+                   "severity": 1, "source": "Gauge",
+                   "message": "Parameter count mismatch (found 1 expected 0) with step annotation: \
+                               'Note the word'"}),
+            json!({"range": {"start": {"line": 10, "character": 14}, "end": {"line": 10, "character": 28}},
+                   "severity": 1, "source": "Gauge",
+                   "message": "Parameter count mismatch (found 1 expected 2) with step annotation: \
+                               'The word <word> has <count> vowels.'"}),
+        ]
+    );
+
+    // Opened and changed, unsaved: the function fixed.
+    helper.send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+        "uri": uri(&file), "languageId": "kotlin", "version": 1, "text": mismatching}}}),
+    );
+    let fixed = mismatching.replace(
+        "fun vowels(word: String)",
+        "fun vowels(word: String, count: Int)",
+    );
+    helper.send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": uri(&file), "version": 2}, "contentChanges": [{"text": fixed}]}}),
+    );
+    let message = helper.read_until(|m| diagnostics_of(m, &file).is_some());
+    let messages: Vec<Value> = diagnostics_of(&message, &file)
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["message"].clone())
+        .collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        !messages
+            .iter()
+            .any(|m| m.as_str().unwrap().contains("vowels")),
+        "{messages:?}"
+    );
+
+    // The alias fixed too, and saved; closed: the file on disk is read.
+    let saved = fixed.replace("\"Note the word\"", "\"Note the word <word>\"");
+    fs::write(&file, &saved).unwrap();
+    helper.send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {
+        "textDocument": {"uri": uri(&file)}}}),
+    );
+    let message = helper.read_until(|m| diagnostics_of(m, &file).is_some());
+    let diagnostics = diagnostics_of(&message, &file).unwrap();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], 2);
+    helper.leave();
+}

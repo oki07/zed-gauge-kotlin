@@ -10,10 +10,11 @@
 //! texts, which the helper finds with Gauge ([`crate::references`]), from
 //! the texts it reads here.
 //!
-//! What Gauge does not say is which `@Step` texts cannot be read: the
-//! helper reads the project's Kotlin sources as the runner does, and
-//! publishes a warning on each such annotation, also in files that are not
-//! open.
+//! What Gauge does not say is which `@Step` texts cannot be read, nor
+//! which step functions have not as many parameters as one of their texts:
+//! the helper reads the project's Kotlin sources as the runner does, and
+//! publishes a warning on each such annotation and an error on each such
+//! function, also in files that are not open.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::kotlin::{Index, Position, Warning};
+use crate::kotlin::{Index, Position, Problem, Severity};
 use crate::log::Log;
 use crate::lsp::{ToEditor, send};
 use crate::router::{path_of, uri_of};
@@ -58,10 +59,10 @@ struct State {
     index: Option<Index>,
     /// The editor's changes made before then.
     waiting: Vec<Change>,
-    /// Where warnings go, once the editor is initialized.
+    /// Where problems go, once the editor is initialized.
     editor: Option<ToEditor>,
-    /// The warnings the editor was last given, by file.
-    published: BTreeMap<PathBuf, Vec<Warning>>,
+    /// The problems the editor was last given, by file.
+    published: BTreeMap<PathBuf, Vec<Problem>>,
 }
 
 enum Change {
@@ -85,9 +86,11 @@ impl KotlinFiles {
             move || {
                 let started = Instant::now();
                 let mut index = Index::scan(&project);
-                let (count, warned) = (index.files().count(), index.steps().warnings.len());
+                let count = index.files().count();
+                let marked = index.steps().problems.len();
                 files.log.line(&format!(
-                    "read {count} Kotlin files in {} ms; {warned} have step texts that cannot be read",
+                    "read {count} Kotlin files in {} ms; {marked} have a step text that cannot be \
+                     read or a step function whose parameters do not match a text",
                     started.elapsed().as_millis()
                 ));
                 let mut state = files.lock();
@@ -204,7 +207,7 @@ impl KotlinFiles {
         }
     }
 
-    /// Gives the editor the warnings of every file whose warnings changed.
+    /// Gives the editor the problems of every file whose problems changed.
     fn publish(&self, state: &mut State) {
         let State {
             index: Some(index),
@@ -215,10 +218,10 @@ impl KotlinFiles {
         else {
             return;
         };
-        let warnings = &index.steps().warnings;
-        let files: Vec<PathBuf> = published.keys().chain(warnings.keys()).cloned().collect();
+        let problems = &index.steps().problems;
+        let files: Vec<PathBuf> = published.keys().chain(problems.keys()).cloned().collect();
         for file in files {
-            let now = warnings.get(&file).cloned().unwrap_or_default();
+            let now = problems.get(&file).cloned().unwrap_or_default();
             if published
                 .get(&file)
                 .map_or(now.is_empty(), |before| *before == now)
@@ -252,14 +255,18 @@ impl Change {
     }
 }
 
-fn diagnostic(warning: &Warning) -> Value {
+fn diagnostic(problem: &Problem) -> Value {
     let position = |at: Position| json!({"line": at.line, "character": at.character});
+    let severity = match problem.severity {
+        // The step fails when it is run.
+        Severity::Error => 1,
+        // The file compiles, and the step is reported where it is used.
+        Severity::Warning => 2,
+    };
     json!({
-        "range": {"start": position(warning.range.start), "end": position(warning.range.end)},
-        // A warning: the file compiles, and the step is reported where it
-        // is used.
-        "severity": 2,
+        "range": {"start": position(problem.range.start), "end": position(problem.range.end)},
+        "severity": severity,
         "source": "Gauge",
-        "message": warning.message,
+        "message": problem.message,
     })
 }

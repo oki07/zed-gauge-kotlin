@@ -9,6 +9,10 @@
 //! a string template. Any other text is not guessed at: the annotation gets
 //! a warning that says why it cannot be read.
 //!
+//! A function whose parameters are not as many as the parameters of one of
+//! its texts gets an error on its parameter list for that text, as Gauge's
+//! Java runner fails the step when it runs it.
+//!
 //! The annotation is recognised by its full name, `com.thoughtworks.gauge.Step`,
 //! or by a simple name that an import gives it, also through an alias and
 //! inside `@[...]`. The function may be in any class or object or at top
@@ -61,19 +65,29 @@ pub struct Entry {
     pub has_alias: bool,
 }
 
-/// An annotation whose text cannot be read.
+/// What is marked in a source: an annotation whose text cannot be read, or
+/// a step function whose parameters are not as many as one of its texts
+/// has.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Warning {
+pub struct Problem {
     pub range: Range,
     pub message: String,
+    pub severity: Severity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
 }
 
 /// What the project's Kotlin sources implement.
 #[derive(Debug, Default)]
 pub struct Steps {
     pub entries: Vec<Entry>,
-    /// By file; a file with no warning is not listed.
-    pub warnings: BTreeMap<PathBuf, Vec<Warning>>,
+    /// By file, in the order of the file; a file with no problem is not
+    /// listed.
+    pub problems: BTreeMap<PathBuf, Vec<Problem>>,
 }
 
 impl Steps {
@@ -286,7 +300,14 @@ fn find_sources(folder: &Path, in_src: bool, sources: &mut Vec<PathBuf>) {
 /// The text of a step with each parameter, `<...>`, as `{}`: the form in
 /// which Gauge names a step.
 pub fn step_value(text: &str) -> String {
+    parameterize(text).0
+}
+
+/// The step value of `text` ([`step_value`]), and how many parameters it
+/// has: the `{}` that stand for a `<...>`, not a `{}` written in the text.
+fn parameterize(text: &str) -> (String, usize) {
     let mut value = String::with_capacity(text.len());
+    let mut parameters = 0;
     let mut rest = text;
     while let Some(open) = rest.find('<') {
         value.push_str(&rest[..open]);
@@ -294,6 +315,7 @@ pub fn step_value(text: &str) -> String {
         match after.find(['>', '\n', '\r']) {
             Some(close) if after.as_bytes()[close] == b'>' => {
                 value.push_str("{}");
+                parameters += 1;
                 rest = &after[close + 1..];
             }
             _ => {
@@ -303,7 +325,7 @@ pub fn step_value(text: &str) -> String {
         }
     }
     value.push_str(rest);
-    value
+    (value, parameters)
 }
 
 /// What one source says about steps, before names are looked up in the
@@ -345,6 +367,16 @@ struct Annotation {
     range: Range,
     function: Range,
     head: Range,
+    /// The function's parameters, when they are known.
+    parameters: Option<Parameters>,
+}
+
+/// A step function's parameters, as many as Gauge's Java runner passes it,
+/// and where their list is written, its parentheses included.
+#[derive(Debug, Clone, Copy)]
+struct Parameters {
+    count: usize,
+    list: Range,
 }
 
 #[derive(Debug, Clone)]
@@ -546,10 +578,14 @@ impl Reader<'_> {
             .flat_map(named_children)
             .filter(|n| n.kind() == "annotation")
             .collect();
+        let own = annotations.len();
         for child in named_children(function).filter(|n| n.kind() != "modifiers") {
             misplaced_annotations(child, &mut annotations);
         }
-        for annotation in annotations {
+        // A misplaced annotation is another function's: its parameters are
+        // not known.
+        let parameters = self.parameters(function);
+        for (at, annotation) in annotations.into_iter().enumerate() {
             let uses: Vec<Node> = named_children(annotation)
                 .filter(|n| matches!(n.kind(), "constructor_invocation" | "user_type"))
                 .collect();
@@ -586,9 +622,30 @@ impl Reader<'_> {
                         start: whole.start,
                         end: name.map_or(whole.end, |name| self.range(name).end),
                     },
+                    parameters: parameters.filter(|_| at < own),
                 });
             }
         }
+    }
+
+    /// The parameters of `function`; `None` when it has no list of them
+    /// yet, when the list does not parse, or when the function has a
+    /// receiver, which the runner gets as one more parameter.
+    fn parameters(&self, function: Node) -> Option<Parameters> {
+        if function.child_by_field_name("receiver").is_some() {
+            return None;
+        }
+        let list = named_children(function).find(|n| n.kind() == "function_value_parameters")?;
+        if list.has_error() {
+            return None;
+        }
+        Some(Parameters {
+            // Not every child: a default value is one too.
+            count: named_children(list)
+                .filter(|n| n.kind() == "parameter")
+                .count(),
+            list: self.range(list),
+        })
     }
 
     fn is_step(&self, kind: Node) -> bool {
@@ -809,23 +866,37 @@ fn resolve(files: &BTreeMap<PathBuf, Facts>) -> Steps {
                     }
                 }
             }
+            let problems = steps.problems.entry(file.clone()).or_default();
             if let Some(why) = unread {
-                steps
-                    .warnings
-                    .entry(file.clone())
-                    .or_default()
-                    .push(Warning {
-                        range: annotation.range,
-                        message: format!(
-                            "This step text cannot be read: {why}. Steps that use it will be shown \
-                         as undefined."
-                        ),
-                    });
+                problems.push(Problem {
+                    range: annotation.range,
+                    message: format!(
+                        "This step text cannot be read: {why}. Steps that use it will be shown as \
+                         undefined."
+                    ),
+                    severity: Severity::Warning,
+                });
             }
             for text in &aliases {
+                let (value, expected) = parameterize(text);
+                if let Some(parameters) = annotation.parameters
+                    && parameters.count != expected
+                {
+                    // As Gauge's IntelliJ plugin words it: found is the
+                    // function's, expected the text's.
+                    problems.push(Problem {
+                        range: parameters.list,
+                        message: format!(
+                            "Parameter count mismatch (found {} expected {expected}) with step \
+                             annotation: '{text}'",
+                            parameters.count
+                        ),
+                        severity: Severity::Error,
+                    });
+                }
                 steps.entries.push(Entry {
                     text: text.clone(),
-                    value: step_value(text),
+                    value,
                     file: file.clone(),
                     function: annotation.function,
                     head: annotation.head,
@@ -835,6 +906,11 @@ fn resolve(files: &BTreeMap<PathBuf, Facts>) -> Steps {
             }
         }
     }
+    steps.problems.retain(|_, problems| {
+        // Aliases of one list stay in their order.
+        problems.sort_by_key(|problem| problem.range.start);
+        !problems.is_empty()
+    });
     steps
 }
 
@@ -941,7 +1017,7 @@ mod tests {
     fn messages(index: &mut Index) -> Vec<String> {
         index
             .steps()
-            .warnings
+            .problems
             .values()
             .flatten()
             .map(|warning| warning.message.clone())
@@ -1268,7 +1344,7 @@ mod tests {
     fn warnings(index: &mut Index) -> Vec<(Range, String)> {
         index
             .steps()
-            .warnings
+            .problems
             .values()
             .flatten()
             .map(|warning| (warning.range, warning.message.clone()))
@@ -1330,7 +1406,7 @@ mod tests {
         assert_eq!(texts(&mut index), ["Kept"]);
         let warnings: Vec<(usize, String)> = index
             .steps()
-            .warnings
+            .problems
             .values()
             .flatten()
             .map(|warning| (warning.range.start.line, warning.message.clone()))
@@ -1358,7 +1434,7 @@ mod tests {
                 ),
             ]
         );
-        let range = index.steps().warnings.values().next().unwrap()[0].range;
+        let range = index.steps().problems.values().next().unwrap()[0].range;
         assert_eq!(
             range.start,
             Position {
@@ -1521,29 +1597,195 @@ mod tests {
     #[test]
     fn a_function_being_typed_keeps_the_step_of_the_function_below_it() {
         // What Zed's buffer holds, brackets closed as typed, while a step
-        // function is typed above another one.
-        for typed in [
-            "@Step(\"Typed\") fun",
-            "@Step(\"Typed\")\n    fun",
-            "@Step(\"Typed\") fun typed",
-            "@Step(\"Typed\") fun typed():",
-            "@Step(\"Typed\") fun typed(): U",
-            "@Step(\"Typed\") fun typed() =",
-            "@Step(\"Typed\") fun typed(word: S)",
+        // function is typed above another one. Where the function below is
+        // taken into the one typed, its parameters are not known and not
+        // compared.
+        for (typed, marked) in [
+            ("@Step(\"Typed\") fun", false),
+            ("@Step(\"Typed\")\n    fun", false),
+            ("@Step(\"Typed\") fun typed", false),
+            ("@Step(\"Typed\") fun typed():", false),
+            ("@Step(\"Typed\") fun typed(): U", false),
+            ("@Step(\"Typed\") fun typed() =", false),
+            ("@Step(\"Typed\") fun typed(word: S)", true),
         ] {
             for body in [
                 format!(
-                    "class Steps {{\n    {typed}\n\n    @Step(\"Below\")\n    fun below(count: Int) {{\n        \
+                    "class Steps {{\n    {typed}\n\n    @Step(\"Below <count>\")\n    fun below(count: Int) {{\n        \
                      check(count > 0)\n    }}\n}}\n"
                 ),
                 format!(
-                    "{typed}\n\n@Step(\"Below\")\nfun below(count: Int) {{\n    check(count > 0)\n}}\n"
+                    "{typed}\n\n@Step(\"Below <count>\")\nfun below(count: Int) {{\n    check(count > 0)\n}}\n"
                 ),
             ] {
                 let (_root, mut index) = one(&body);
-                assert_eq!(texts(&mut index), ["Below", "Typed"], "in {body:?}");
-                assert!(messages(&mut index).is_empty(), "in {body:?}");
+                assert_eq!(texts(&mut index), ["Below <count>", "Typed"], "in {body:?}");
+                let expected: &[&str] = if marked {
+                    &["Parameter count mismatch (found 1 expected 0) with step annotation: 'Typed'"]
+                } else {
+                    &[]
+                };
+                assert_eq!(messages(&mut index), expected, "in {body:?}");
             }
         }
+    }
+
+    /// A position as (line, character).
+    type At = (usize, usize);
+
+    /// The errors of the index: where they start and end, and their
+    /// messages.
+    fn errors(index: &mut Index) -> Vec<(At, At, String)> {
+        index
+            .steps()
+            .problems
+            .values()
+            .flatten()
+            .filter(|problem| problem.severity == Severity::Error)
+            .map(|problem| {
+                let Range { start, end } = problem.range;
+                (
+                    (start.line, start.character),
+                    (end.line, end.character),
+                    problem.message.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_function_with_more_or_fewer_parameters_than_its_text_is_marked_on_its_parameter_list() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"The word <word> has <count> vowels.\")\n    fun fewer(word: String) {}\n\n    \
+             @Step(\"The word <word> has <count> letters.\")\n    fun more(word: String, count: Int, extra: Int) {}\n\n    \
+             @Step(\"The word <word> has <count> consonants.\")\n    fun same(word: String, count: Int) {}\n}\n",
+        );
+        assert_eq!(
+            errors(&mut index),
+            [
+                (
+                    (6, 13),
+                    (6, 27),
+                    "Parameter count mismatch (found 1 expected 2) with step annotation: 'The word \
+                     <word> has <count> vowels.'"
+                        .to_string()
+                ),
+                (
+                    (9, 12),
+                    (9, 50),
+                    "Parameter count mismatch (found 3 expected 2) with step annotation: 'The word \
+                     <word> has <count> letters.'"
+                        .to_string()
+                ),
+            ]
+        );
+        // The steps stay known.
+        assert_eq!(texts(&mut index).len(), 3);
+    }
+
+    #[test]
+    fn a_function_with_aliases_is_marked_once_for_each_text_it_does_not_match() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"Remember the word <word>\", \"Note the word\")\n    \
+             fun one(word: String) {}\n\n    @Step(value = [\"Spell <word>\", \"Spell <word> twice\", \
+             \"Say <word> <times> times\"])\n    fun two() {}\n}\n",
+        );
+        assert_eq!(
+            errors(&mut index),
+            [
+                (
+                    (6, 11),
+                    (6, 25),
+                    "Parameter count mismatch (found 1 expected 0) with step annotation: 'Note the \
+                     word'"
+                        .to_string()
+                ),
+                (
+                    (9, 11),
+                    (9, 13),
+                    "Parameter count mismatch (found 0 expected 1) with step annotation: 'Spell \
+                     <word>'"
+                        .to_string()
+                ),
+                (
+                    (9, 11),
+                    (9, 13),
+                    "Parameter count mismatch (found 0 expected 1) with step annotation: 'Spell \
+                     <word> twice'"
+                        .to_string()
+                ),
+                (
+                    (9, 11),
+                    (9, 13),
+                    "Parameter count mismatch (found 0 expected 2) with step annotation: 'Say \
+                     <word> <times> times'"
+                        .to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn parameters_are_counted_as_the_runner_passes_them() {
+        let (_root, mut index) = index(&[
+            (
+                "src/test/kotlin/example/Texts.kt",
+                "package example\n\nconst val COUNTED = \"Counted <a> and <b>\"\n",
+            ),
+            (
+                "src/test/kotlin/example/Steps.kt",
+                &format!(
+                    "{HEAD}class Steps {{\n    \
+                     @Step(\"Defaults <a> <b>\")\n    fun defaults(a: String = \"x\", b: Int = 1) {{}}\n\n    \
+                     @Step(\"Many <words>\")\n    fun many(vararg words: String) {{}}\n\n    \
+                     @Step(\"Trailing <a> <b>\")\n    fun trailing(\n        a: String,\n        b: Int,\n    ) {{}}\n\n    \
+                     @Step(\"Annotated <a>\")\n    fun annotated(@Suppress(\"UNUSED\") a: String) {{}}\n\n    \
+                     @Step(\"A lambda <a>\")\n    fun lambda(a: (String, Int) -> Unit) {{}}\n\n    \
+                     @Step(\"No parameter\")\n    fun none() {{}}\n\n    \
+                     @Step(\"A table <table>\")\n    fun table(table: Table) {{}}\n\n    \
+                     @Step(COUNTED)\n    fun counted(a: String, b: String) {{}}\n\n    \
+                     @Step(\"Braces {{}} are text, <a> is not\")\n    fun braces(a: String) {{}}\n\n    \
+                     @Step(\"A <lone bracket and <a>\")\n    fun lone(a: String) {{}}\n}}\n"
+                ),
+            ),
+        ]);
+        assert_eq!(texts(&mut index).len(), 10);
+        assert_eq!(errors(&mut index), []);
+    }
+
+    #[test]
+    fn parameters_that_are_not_known_are_not_compared() {
+        let (_root, mut index) = one(
+            "class Steps {\n    @Step(\"A receiver <a>\")\n    fun String.receiver() {}\n\n    \
+             @Step(\"Being typed <a> <b>\")\n    fun typed(a: String, b) {}\n\n    \
+             @Step(JavaTexts.FROM_JAVA, \"Read <a>\")\n    fun unread(a: String) {}\n}\n",
+        );
+        assert_eq!(texts(&mut index).len(), 3);
+        assert_eq!(errors(&mut index), []);
+        assert_eq!(
+            messages(&mut index),
+            [
+                "This step text cannot be read: JavaTexts.FROM_JAVA is not a const val of this \
+              project's Kotlin files. Steps that use it will be shown as undefined."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fixed_function_is_no_longer_marked() {
+        let (root, mut index) = one(
+            "class Steps {\n    @Step(\"The word <word> has <count> vowels.\")\n    fun a(word: String) {}\n}\n",
+        );
+        assert_eq!(errors(&mut index).len(), 1);
+        let path = root.path().join("src/test/kotlin/example/Steps.kt");
+        index.read(
+            &path,
+            &format!(
+                "{HEAD}class Steps {{\n    @Step(\"The word <word> has <count> vowels.\")\n    \
+                 fun a(word: String, count: Int) {{}}\n}}\n"
+            ),
+        );
+        assert_eq!(errors(&mut index), []);
+        assert!(index.steps().problems.is_empty());
     }
 }
