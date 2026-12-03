@@ -1233,8 +1233,14 @@ outside ASCII, where Gauge counts a column in bytes and Zed in UTF-16
 code units, so the helper gives each the columns in its own count;
 for a diagnostic Gauge ends on line -1, which Zed would refuse together
 with the file's other diagnostics, so the helper ends it on the line it
-starts on; and for a specification's code lenses, whose run and debug
-lenses it leaves out ([above](#running-specifications)). A
+starts on;
+for the diagnostic of a step with no implementation, which holds the
+Kotlin function Gauge suggests as its code, so the helper moves the
+function where Zed does not show it, and for a code action request,
+which gives Gauge the function back, with only the diagnostics on the
+line where the selection starts; and for a specification's code lenses,
+whose run and debug lenses it leaves out
+([above](#running-specifications)). A
 message longer than 500 bytes is cut there and ends with its full length, such
 as `... (1116 bytes)`. An answer to one of Zed's requests ends with the
 time the request waited for it, such as `(answered in 3 ms)`.
