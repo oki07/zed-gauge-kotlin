@@ -12,7 +12,9 @@
 //! diagnostic the daemon ends on line -1, which the editor would refuse
 //! with every other diagnostic of its file ([`ranges`]); the code lenses
 //! that run or debug a specification, which Zed cannot carry out, left
-//! out ([`lenses`]); and the daemon's answer to `initialize`, which also
+//! out ([`lenses`]); an answer to a code action request with the caret in
+//! a parameter, which gets the helper's own action ([`convert`]); and the
+//! daemon's answer to `initialize`, which also
 //! declares the folding ranges and the references that the helper gives
 //! itself ([`folding`], [`references`]). The log shows each as received and
 //! as passed on. Requests for folding ranges, and the editor's requests
@@ -56,6 +58,7 @@ use serde_json::{Value, json};
 
 use crate::columns;
 use crate::completion;
+use crate::convert;
 use crate::daemon::{self, Daemon, Versions};
 use crate::folding;
 use crate::gauge_home::{self, GaugeHome};
@@ -927,6 +930,18 @@ fn pass_on(
         && request.method == "textDocument/codeLens"
         && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
         && lenses::answer(&mut answer)
+    {
+        log.line(&format!(
+            "gauge -> helper {} (answered in {} ms)",
+            logged(&message.body),
+            request.waited().as_millis()
+        ));
+        return send(output, &answer, "helper -> zed", log);
+    }
+    if let Some(request) = &answered
+        && !request.actions.is_empty()
+        && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
+        && convert::answer(&mut answer, &request.actions)
     {
         log.line(&format!(
             "gauge -> helper {} (answered in {} ms)",

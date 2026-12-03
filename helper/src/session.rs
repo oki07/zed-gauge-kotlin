@@ -4,7 +4,9 @@
 //! its latest text. Also the editor's requests that the daemon has not
 //! answered yet, since when they wait, and for a completion, where it was
 //! asked: the line, whose columns Gauge counts in another way (see
-//! [`columns`]), and the step typed on it (see [`completion`]). And the
+//! [`columns`]), and the step typed on it (see [`completion`]); for a code
+//! action, the helper's own actions where it was asked (see [`convert`]),
+//! found in the text of that moment. And the
 //! requests the helper sends the daemon itself, whose answers go to the
 //! helper and not to the editor, nor do the daemon's notices about them.
 
@@ -16,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::columns;
 use crate::completion::{self, Asked};
+use crate::convert;
 
 /// The id of the `initialize` request the helper sends to a daemon it has
 /// started again. The editor's ids are its own; a string with the helper's
@@ -68,6 +71,8 @@ pub struct Request {
     sent: Instant,
     /// For a completion, where the editor asked for it.
     pub completion: Option<Asked>,
+    /// For a code action, the helper's own, to add to the daemon's answer.
+    pub actions: Vec<Value>,
 }
 
 impl Request {
@@ -99,6 +104,13 @@ impl Session {
                 for_daemon = columns::completion_request(&message, &at.line);
                 asked = Some(at);
             }
+            let actions = match message["params"]["textDocument"]["uri"].as_str() {
+                Some(uri) if method == "textDocument/codeAction" => self
+                    .text(uri)
+                    .map(|text| convert::actions(&message, text))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             self.pending.insert(
                 id.to_string(),
                 Request {
@@ -106,6 +118,7 @@ impl Session {
                     method: method.to_string(),
                     sent: Instant::now(),
                     completion: asked,
+                    actions,
                 },
             );
         }

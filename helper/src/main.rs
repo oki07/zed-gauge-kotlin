@@ -23,6 +23,7 @@ mod classfile;
 mod classpath;
 mod columns;
 mod completion;
+mod convert;
 mod daemon;
 mod folding;
 mod gauge_home;

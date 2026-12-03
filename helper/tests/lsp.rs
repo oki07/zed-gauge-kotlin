@@ -586,7 +586,7 @@ fn a_completion_on_a_line_outside_ascii_is_counted_as_each_side_counts() {
 /// step: it answers initialize, a completion on line 5 with Gauge's error
 /// for a step it cannot read, and any other completion with the list in the
 /// project's `listed.json`, its `ID` and `AT` (the column asked at) filled
-/// in.
+/// in. It answers the lenses and the code actions of a line from files too.
 const LISTING_GAUGE: &str = r#"#!/bin/sh
 [ "$1" = --version ] && exit 0
 answer() {
@@ -608,6 +608,9 @@ while IFS= read -r line; do
         *'"method":"textDocument/completion"'*)
           answer "$(sed -e "s/ID/$id/" -e "s/AT/$at/g" listed.json)" ;;
         *'"method":"textDocument/codeLens"'*) answer "$(sed -e "s/ID/$id/" lenses.json)" ;;
+        *'"method":"textDocument/codeAction"'*)
+          line=$(printf '%s' "$body" | sed -n -E 's/.*"line":([0-9]+).*/\1/p')
+          answer "$(sed -e "s/ID/$id/" "actions-$line.json")" ;;
       esac ;;
   esac
 done
@@ -1213,4 +1216,110 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
             .any(|m| m["method"] == "textDocument/didClose"
                 && m["params"]["textDocument"]["uri"] == *copy)
     );
+}
+
+#[test]
+fn a_code_action_in_a_quoted_parameter_is_added_to_what_the_daemon_answers() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
+    // As Gauge 1.6 answers: nothing for a step it knows, its two commands
+    // for an undefined one, and an error when it cannot parse the file.
+    let command = |title: &str, command: &str| {
+        json!({"title": title, "command": command,
+                                                      "arguments": ["stub"]})
+    };
+    let given = [
+        json!(null),
+        json!([
+            command("Create step implementation", "gauge.generate.step"),
+            command("Create concept", "gauge.generate.concept")
+        ]),
+    ];
+    for (line, result) in [(2, &given[0]), (3, &given[1])] {
+        let answered = format!(r#"{{"jsonrpc":"2.0","id":ID,"result":{result}}}"#);
+        fs::write(project.join(format!("actions-{line}.json")), answered).unwrap();
+    }
+    fs::write(
+        project.join("actions-4.json"),
+        r#"{"jsonrpc":"2.0","id":ID,"error":{"code":0,"message":"parsing failed"}}"#,
+    )
+    .unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), LISTING_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    // The answer to the request `id`, as the helper wrote it.
+    let mut answer = |id: u64| loop {
+        let body = read_frame(&mut output);
+        let message: Value = serde_json::from_str(&body).unwrap();
+        if message["id"] == id && message.get("method").is_none() {
+            return body;
+        }
+    };
+    let uri = format!("file://{}/specs/a.spec", project.display());
+    let asked = |id: u64, line: u64, character: u64| {
+        let at = json!({"line": line, "character": character});
+        json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/codeAction",
+               "params": {"textDocument": {"uri": uri}, "range": {"start": at, "end": at},
+                          "context": {"diagnostics": []}}})
+    };
+    let convert = |line: u64, from: u64, to: u64| {
+        let at = |character: u64| json!({"line": line, "character": character});
+        json!({"title": "Convert to Dynamic Parameter", "kind": "refactor.rewrite",
+               "edit": {"changes": {uri.clone(): [
+                   {"range": {"start": at(from), "end": at(from + 1)}, "newText": "<"},
+                   {"range": {"start": at(to), "end": at(to + 1)}, "newText": ">"}]}}})
+    };
+
+    send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                "params": {"capabilities": {}}}));
+    answer(0);
+    send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "gauge", "version": 0,
+                         "text": "# A\n## B\n* Say \"gauge\"\n* Make \"x\"\n* Fail \"y\"\n"}}}),
+    );
+
+    send(asked(1, 2, 8));
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer(1)).unwrap(),
+        json!({"jsonrpc": "2.0", "id": 1, "result": [convert(2, 6, 12)]})
+    );
+    send(asked(2, 3, 8));
+    let mut both = given[1].as_array().unwrap().clone();
+    both.push(convert(3, 7, 9));
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer(2)).unwrap(),
+        json!({"jsonrpc": "2.0", "id": 2, "result": both})
+    );
+    send(asked(3, 4, 8));
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer(3)).unwrap(),
+        json!({"jsonrpc": "2.0", "id": 3, "result": [convert(4, 7, 9)]})
+    );
+    // Outside a parameter the daemon's answer reaches the editor as it was
+    // written.
+    send(asked(4, 2, 3));
+    assert_eq!(answer(4), r#"{"jsonrpc":"2.0","id":4,"result":null}"#);
+    drop(input);
+    assert!(helper.wait().unwrap().success());
 }
