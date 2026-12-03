@@ -506,6 +506,39 @@ cannot be read is. When two listed files
 have the same name, their paths from the project's folder tell them
 apart. Nothing is offered for a step with no text.
 
+## Creating a concept
+
+The same list goes on with one quick fix for each concept file of the
+project, at most ten and named as the Kotlin files are, and one for a
+new file:
+
+- **Create concept in vowels.cpt** adds a concept heading made from the
+  step to the end of that file, after a blank line, with a first step
+  under it for you to write, and opens the file with the caret on that
+  step. The file is left unsaved, like any edit.
+- **Create concept in a new file** writes `concept1.cpt`, or
+  `concept2.cpt` and so on when that name is taken, next to the file the
+  step is in, holding only the heading and its first step, and opens it
+  in the same way. It is saved at once.
+
+For `* Pay "5" coins to "Ann" now` the concept begins:
+
+```
+# Pay <arg0> coins to <arg1> now
+* 
+```
+
+The heading is the step's text with each parameter named `<arg0>`,
+`<arg1>` and so on, as Gauge gives it; the names may be changed. The step
+is no longer underlined as soon as the heading is added, saved or not.
+The empty step under it is underlined as blank until you write it.
+
+Gauge adds the heading to the concept file as it is on disk. When the
+file has unsaved changes in Zed, the heading goes after the text as Zed
+has it instead, so those changes are kept. Blank lines and spaces at the
+end of the file are replaced by the blank line before the heading, as
+Gauge does.
+
 ## Changing a parameter
 
 With the caret inside a parameter of a step in a specification or a
