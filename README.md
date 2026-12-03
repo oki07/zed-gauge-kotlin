@@ -225,9 +225,12 @@ moves to the next one. A value you type there that the file already
 has, or that no value of the file holds, leaves no list, and Tab moves
 on. One that is only part of a longer value opens the list of values
 ([below](#completing-a-value)): Tab then takes the selected value and
-puts the caret after its closing quote, so press Escape first to move
-on. After the last parameter, Tab indents the step, as Zed
-indents a list item; `editor: format` takes the indent out again. A step
+puts the caret after its closing quote. To move on with the list open,
+run `editor: next snippet tabstop` from the command palette; Escape
+closes the list but also stops Tab from moving to the next parameter,
+as after the last one. After the last parameter, Tab indents the step,
+as Zed indents a list item; `editor: format` takes the indent out
+again. A step
 whose last parameter is a table is put in with `"table"` in its place:
 delete it, quotes included, and write the table on the lines under the
 step.
@@ -508,8 +511,9 @@ nearest task`, Zed shows a check mark in the button's place when Gauge
 ended with success, and a cross when the run failed or did not start.
 A mark is the result of the last run started from that button or with
 that command, and only of that run: a run from the task list, "Gauge:
-rerun failed" included, leaves the marks as they were, and an edit of
-the file takes them all away. So after runs of both kinds the marks do
+rerun failed" included, or from the menu that
+`editor: toggle code actions` (cmd-.) opens on a heading, leaves the
+marks as they were, and an edit of the file takes them all away. So after runs of both kinds the marks do
 not tell which scenarios pass now: a check mark can be from a run
 before a later one failed that scenario.
 Gauge's own code lenses that run or debug ("Run Spec", "Run Scenario"
@@ -921,7 +925,9 @@ Enter or Tab would then put the snippet inside the quotes. The first
 placeholder is selected, so typing replaces it; Tab moves to the next
 one, and after the last one to the end of the snippet. While a list of
 steps is open in a placeholder, Tab takes the selected step instead:
-press Escape first to move on.
+run `editor: next snippet tabstop` from the command palette to move on.
+Escape closes the list but also stops Tab from moving to the next
+placeholder.
 
 To start a new specification or concept file, select the `specs` folder in
 the project panel, choose New File, give the file a `.spec` or `.cpt`
