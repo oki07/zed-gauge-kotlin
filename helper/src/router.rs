@@ -171,7 +171,7 @@ impl Router {
                     "capabilities": {
                         "textDocumentSync": TEXT_DOCUMENT_SYNC_FULL,
                         "referencesProvider": true,
-                        "executeCommandProvider": {"commands": [implement::COMMAND]},
+                        "executeCommandProvider": {"commands": implement::COMMANDS},
                     },
                 }});
                 let mut state = lock(&self.state);

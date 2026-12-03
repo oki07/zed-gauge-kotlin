@@ -11,6 +11,7 @@
 //! helper and not to the editor, nor do the daemon's notices about them.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use crate::columns;
 use crate::completion::{self, Asked};
 use crate::convert;
+use crate::router::path_of;
 
 /// The id of the `initialize` request the helper sends to a daemon it has
 /// started again. The editor's ids are its own; a string with the helper's
@@ -80,6 +82,8 @@ pub struct Request {
     pub completion: Option<Asked>,
     /// For a code action, the helper's own, to add to the daemon's answer.
     pub actions: Vec<Value>,
+    /// The document the request is about, when it names one.
+    pub document: Option<String>,
 }
 
 impl Request {
@@ -92,6 +96,22 @@ impl Session {
     /// The latest text of a document the editor has open.
     pub fn text(&self, uri: &str) -> Option<&str> {
         self.documents.get(uri)?.text.as_str()
+    }
+
+    /// The URI and the latest text of the document the editor has open for
+    /// the file `path`.
+    pub fn open_file(&self, path: &Path) -> Option<(&str, &str)> {
+        let same = |uri: &str| {
+            path_of(uri).is_some_and(|open| {
+                open == path
+                    || matches!((open.canonicalize(), path.canonicalize()),
+                                (Ok(open), Ok(path)) if open == path)
+            })
+        };
+        self.documents
+            .iter()
+            .find(|(uri, _)| same(uri))
+            .and_then(|(uri, document)| Some((uri.as_str(), document.text.as_str()?)))
     }
 
     /// Takes note of a message from the editor on its way to the daemon.
@@ -126,6 +146,9 @@ impl Session {
                     sent: Instant::now(),
                     completion: asked,
                     actions,
+                    document: message["params"]["textDocument"]["uri"]
+                        .as_str()
+                        .map(str::to_string),
                 },
             );
         }

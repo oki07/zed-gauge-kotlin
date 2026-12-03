@@ -928,7 +928,8 @@ fn folding_ranges_are_declared_and_given_by_the_helper_from_the_open_text() {
         answer(1)["result"]["capabilities"],
         serde_json::json!({"foldingRangeProvider": true, "referencesProvider": true,
                            "executeCommandProvider":
-                               {"commands": ["gauge-kotlin.createStepImplementation"]}})
+                               {"commands": ["gauge-kotlin.createStepImplementation",
+                                             "gauge-kotlin.createConcept"]}})
     );
     let uri = format!("file://{}/specs/a.spec", project.display());
     send(
@@ -1231,15 +1232,14 @@ fn a_code_action_in_a_parameter_is_added_to_what_the_daemon_answers() {
     fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     // As Gauge 1.6 answers: nothing for a step it knows, its two commands
     // for an undefined one, and an error when it cannot parse the file.
-    let command = |title: &str, command: &str| {
-        json!({"title": title, "command": command,
-                                                      "arguments": ["stub"]})
-    };
+    let heading = "# Make <arg0>\n* ";
     let given = [
         json!(null),
         json!([
-            command("Create step implementation", "gauge.generate.step"),
-            command("Create concept", "gauge.generate.concept")
+            {"title": "Create step implementation", "command": "gauge.generate.step",
+             "arguments": ["stub"]},
+            {"title": "Create concept", "command": "gauge.generate.concept",
+             "arguments": [{"conceptName": heading}]}
         ]),
     ];
     for (line, result) in [(2, &given[0]), (3, &given[1]), (5, &given[0])] {
@@ -1312,14 +1312,21 @@ fn a_code_action_in_a_parameter_is_added_to_what_the_daemon_answers() {
         json!({"jsonrpc": "2.0", "id": 1, "result": [convert(2, 6, 12)]})
     );
     send(asked(2, 3, 8));
-    // Gauge's command for the step is replaced by the quick fix for a new
-    // source (the project implements no step); its other command stays.
+    // Gauge's commands are replaced by the quick fixes for a new file (the
+    // project implements no step and has no concept file), the concept's in
+    // the folder of the specification.
     let new_file = "Create step implementation in a new file";
-    let mut both = vec![json!({"title": new_file, "kind": "quickfix",
-        "command": {"title": new_file, "command": "gauge-kotlin.createStepImplementation",
-                    "arguments": [{"file": "", "code": "stub"}]}})];
-    both.push(given[1][1].clone());
-    both.push(convert(3, 7, 9));
+    let new_concept = "Create concept in a new file";
+    let both = vec![
+        json!({"title": new_file, "kind": "quickfix",
+               "command": {"title": new_file, "command": "gauge-kotlin.createStepImplementation",
+                           "arguments": [{"file": "", "code": "stub"}]}}),
+        json!({"title": new_concept, "kind": "quickfix",
+               "command": {"title": new_concept, "command": "gauge-kotlin.createConcept",
+                           "arguments": [{"conceptName": heading, "conceptFile": "",
+                                          "dir": project.join("specs")}]}}),
+        convert(3, 7, 9),
+    ];
     assert_eq!(
         serde_json::from_str::<Value>(&answer(2)).unwrap(),
         json!({"jsonrpc": "2.0", "id": 2, "result": both})
@@ -1347,7 +1354,7 @@ fn a_code_action_in_a_parameter_is_added_to_what_the_daemon_answers() {
 /// for it as the diagnostic's code, answers a code action request with
 /// Gauge's command, and the requests that carry the command out with what
 /// the files beside it hold.
-const IMPLEMENTING_GAUGE: &str = r#"#!/bin/sh
+const IMPLEMENTING_GAUGE: &str = r##"#!/bin/sh
 [ "$1" = --version ] && exit 0
 answer() {
   printf 'Content-Length: %s\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"
@@ -1364,13 +1371,15 @@ while IFS= read -r line; do
       case "$body" in
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"codeActionProvider\":true}}}" ;;
         *'"method":"textDocument/didOpen"'*) answer "$(cat diagnostics.json)" ;;
-        *'"method":"textDocument/codeAction"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[{\"title\":\"Create step implementation\",\"command\":\"gauge.generate.step\",\"arguments\":[\"STUB\"]}]}" ;;
+        *'"method":"textDocument/codeAction"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[{\"title\":\"Create step implementation\",\"command\":\"gauge.generate.step\",\"arguments\":[\"STUB\"]},{\"title\":\"Create concept\",\"command\":\"gauge.generate.concept\",\"arguments\":[{\"conceptName\":\"# Go\\n* \"}]}]}" ;;
+        *'"method":"gauge/getImplFiles"'*'"concept":true'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$(cat concept-files.json 2>/dev/null || echo '[]')}" ;;
         *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$(cat impl-files.json)}" ;;
         *'"method":"gauge/putStubImpl"'*) answer "$(sed -e "s/\"ID\"/$id/" edit.json)" ;;
+        *'"method":"gauge/generateConcept"'*) answer "$(sed -e "s/\"ID\"/$id/" concept-edit.json)" ;;
       esac ;;
   esac
 done
-"#;
+"##;
 
 #[test]
 fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
@@ -1438,7 +1447,7 @@ fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
     let initialized = next(&|m| m["id"] == 0);
     assert_eq!(
         initialized["result"]["capabilities"]["executeCommandProvider"],
-        json!({"commands": ["gauge-kotlin.createStepImplementation"]})
+        json!({"commands": ["gauge-kotlin.createStepImplementation", "gauge-kotlin.createConcept"]})
     );
     send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     send(
@@ -1467,7 +1476,8 @@ fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
         titles,
         [
             "Create step implementation in Steps.kt",
-            "Create step implementation in a new file"
+            "Create step implementation in a new file",
+            "Create concept in a new file"
         ]
     );
     send(
@@ -1507,6 +1517,182 @@ fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
         received.contains(r#""method":"gauge/putStubImpl""#),
         "{received}"
     );
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+}
+
+#[test]
+fn a_quick_fix_adds_a_concept_heading_to_a_concept_file_as_the_editor_has_it() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let steps = project.join("src/test/kotlin/Steps.kt");
+    let concepts = project.join("specs/concepts/c.cpt");
+    fs::create_dir_all(steps.parent().unwrap()).unwrap();
+    fs::create_dir_all(concepts.parent().unwrap()).unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
+    fs::write(&steps, "class Steps {\n}\n").unwrap();
+    let saved = "# Old\n* Say \"x\"\n";
+    fs::write(&concepts, saved).unwrap();
+    let spec = format!("file://{}/specs/a.spec", project.display());
+    let concept = format!("file://{}", concepts.display());
+    let mut reported = json!({"range": {"start": {"line": 2, "character": 0},
+                                        "end": {"line": 2, "character": 4}},
+                              "severity": 1, "message": "Step implementation not found"});
+    reported["code"] = json!("STUB");
+    fs::write(
+        project.join("diagnostics.json"),
+        json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+               "params": {"uri": spec, "diagnostics": [reported]}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(project.join("impl-files.json"), json!([steps]).to_string()).unwrap();
+    fs::write(
+        project.join("concept-files.json"),
+        json!([concepts]).to_string(),
+    )
+    .unwrap();
+    // What Gauge gives for the file as saved: its whole text, then the
+    // heading after a blank line.
+    let gauge_edit = json!({"range": {"start": {"line": 0, "character": 0},
+                                      "end": {"line": 2, "character": 0}},
+                            "newText": "# Old\n* Say \"x\"\n\n# Go\n* "});
+    fs::write(
+        project.join("concept-edit.json"),
+        json!({"jsonrpc": "2.0", "id": "ID", "result": {"changes": {concept.clone(): [gauge_edit]}}})
+            .to_string(),
+    )
+    .unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), IMPLEMENTING_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    let mut next = |wanted: &dyn Fn(&Value) -> bool| loop {
+        let message: Value = serde_json::from_str(&read_frame(&mut output)).unwrap();
+        if wanted(&message) {
+            return message;
+        }
+    };
+
+    send(
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"capabilities": {}}}),
+    );
+    next(&|m| m["id"] == 0);
+    send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": spec, "languageId": "gauge", "version": 0,
+                         "text": "# A\n## B\n* Go\n"}}}),
+    );
+    next(&|m| m["method"] == "textDocument/publishDiagnostics");
+    send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": concept, "languageId": "gauge", "version": 0, "text": saved}}}),
+    );
+
+    let at = json!({"line": 2, "character": 3});
+    send(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/codeAction", "params": {
+        "textDocument": {"uri": spec}, "range": {"start": at, "end": at},
+        "context": {"diagnostics": [reported]}}}),
+    );
+    let actions = next(&|m| m["id"] == 1);
+    let titles: Vec<&str> = actions["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| action["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Create step implementation in Steps.kt",
+            "Create step implementation in a new file",
+            "Create concept in c.cpt",
+            "Create concept in a new file"
+        ]
+    );
+    let in_file = actions["result"][2]["command"].clone();
+    assert_eq!(
+        in_file["arguments"],
+        json!([{"conceptName": "# Go\n* ", "conceptFile": concepts,
+                "dir": project.join("specs")}])
+    );
+
+    // Sends `before`, then runs the quick fix as the editor does, and gives
+    // the edit the helper asks the editor to make and where it puts the
+    // caret.
+    let mut run = |before: Option<Value>, id: u64| {
+        if let Some(before) = before {
+            send(before);
+        }
+        send(
+            json!({"jsonrpc": "2.0", "id": id, "method": "workspace/executeCommand",
+                    "params": in_file.clone()}),
+        );
+        let first =
+            next(&|m| m["id"] == id || m.get("method").is_some_and(|m| m != "window/logMessage"));
+        assert_eq!(first, json!({"jsonrpc": "2.0", "id": id, "result": null}));
+        let opened = next(&|m| m.get("method").is_some());
+        assert_eq!(opened["params"], json!({"uri": concept, "takeFocus": true}));
+        send(json!({"jsonrpc": "2.0", "id": opened["id"], "result": {"success": true}}));
+        let edited = next(&|m| m.get("method").is_some());
+        assert_eq!(edited["method"], "workspace/applyEdit");
+        send(json!({"jsonrpc": "2.0", "id": edited["id"], "result": {"applied": true}}));
+        let shown = next(&|m| m.get("method").is_some());
+        send(json!({"jsonrpc": "2.0", "id": shown["id"], "result": {"success": true}}));
+        (
+            edited["params"]["edit"]["changes"][&concept][0].clone(),
+            shown["params"]["selection"]["start"].clone(),
+        )
+    };
+
+    // Open as saved: Gauge's edit, the caret after the new step's "* ".
+    let (edit, caret) = run(None, 2);
+    assert_eq!(edit["newText"], "# Old\n* Say \"x\"\n\n# Go\n* ");
+    assert_eq!(caret, json!({"line": 4, "character": 2}));
+    let asked = |received: &str| {
+        received
+            .matches(r#""method":"gauge/generateConcept""#)
+            .count()
+    };
+    let received = fs::read_to_string(project.join("received")).unwrap();
+    assert_eq!(asked(&received), 1, "{received}");
+
+    // With unsaved changes: the heading after the text as the editor has
+    // it, which Gauge, reading the file as saved, would have dropped.
+    let unsaved = "# Old\n* Say \"x\"\n\n# Go\n* Say \"y\"\n";
+    let changed = Some(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": concept, "version": 1},
+        "contentChanges": [{"text": unsaved}]}}),
+    );
+    let (edit, caret) = run(changed, 3);
+    assert_eq!(
+        edit,
+        json!({"range": {"start": {"line": 4, "character": 9}, "end": {"line": 5, "character": 0}},
+               "newText": "\n\n# Go\n* "})
+    );
+    assert_eq!(caret, json!({"line": 7, "character": 2}));
+    let received = fs::read_to_string(project.join("received")).unwrap();
+    assert_eq!(asked(&received), 1, "{received}");
+    assert_eq!(fs::read_to_string(&concepts).unwrap(), saved);
     drop(input);
     assert!(helper.wait().unwrap().success());
 }

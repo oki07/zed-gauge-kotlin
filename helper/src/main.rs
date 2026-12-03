@@ -23,6 +23,7 @@ mod classfile;
 mod classpath;
 mod columns;
 mod completion;
+mod concept;
 mod convert;
 mod daemon;
 mod folding;

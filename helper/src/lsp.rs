@@ -62,6 +62,7 @@ use serde_json::{Value, json};
 
 use crate::columns;
 use crate::completion;
+use crate::concept;
 use crate::convert;
 use crate::daemon::{self, Daemon, Versions};
 use crate::folding;
@@ -73,7 +74,7 @@ use crate::library::{self, Told};
 use crate::log::Log;
 use crate::ranges;
 use crate::references;
-use crate::router::uri_of;
+use crate::router::{path_of, uri_of};
 use crate::session::{REPLAY_INITIALIZE_ID, SERVER_CANCELLED, Session};
 use crate::version;
 
@@ -722,11 +723,11 @@ fn from_editor_one(
             find_uses(shared, kotlin, to_editor, value.clone(), log);
         }
         None if value["method"] == "workspace/executeCommand"
-            && value["params"]["command"] == implement::COMMAND
-            && value.get("id").is_some() =>
+            && value.get("id").is_some()
+            && implement::COMMANDS.contains(&value["params"]["command"].as_str().unwrap_or("")) =>
         {
             log.line(&format!("zed -> helper {}", logged(&message.body)));
-            create_step_implementation(shared, to_editor, value.clone(), log);
+            run_command(shared, to_editor, value.clone(), log);
         }
         None => pass_to_daemon(shared, message, log),
     }
@@ -770,15 +771,10 @@ fn find_uses(
     });
 }
 
-/// Runs the command of the quick fix that creates a step implementation
-/// ([`implement`]), away from the editor's other messages, whose answers
-/// it waits for.
-fn create_step_implementation(
-    shared: &Arc<Shared>,
-    to_editor: &ToEditor,
-    request: Value,
-    log: &Log,
-) {
+/// Runs the command of one of the helper's quick fixes, which create a
+/// step implementation ([`implement`]) or a concept ([`concept`]), away
+/// from the editor's other messages, whose answers it waits for.
+fn run_command(shared: &Arc<Shared>, to_editor: &ToEditor, request: Value, log: &Log) {
     let shared = Arc::clone(shared);
     let to_editor = to_editor.clone();
     let log = log.clone();
@@ -793,15 +789,25 @@ fn create_step_implementation(
             log: &log,
             request: request["id"].clone(),
         };
-        implement::create(&mut daemon, &mut editor, &request["params"]["arguments"]);
+        let arguments = &request["params"]["arguments"];
+        if request["params"]["command"] == concept::COMMAND {
+            let open = |path: &Path| {
+                let state = lock(&shared.state);
+                let (uri, text) = state.session.open_file(path)?;
+                Some((uri.to_string(), text.to_string()))
+            };
+            concept::create(&mut daemon, &mut editor, arguments, open);
+        } else {
+            implement::create(&mut daemon, &mut editor, arguments);
+        }
     });
 }
 
-/// The sources a step implementation can be added to, as the daemon gives
-/// them; none when it gives none.
-fn implementation_files(daemon: &mut impl references::Daemon) -> Vec<String> {
+/// The files a step implementation, or else a concept, can be added to, as
+/// the daemon gives them; none when it gives none.
+fn implementation_files(daemon: &mut impl references::Daemon, concept: bool) -> Vec<String> {
     daemon
-        .ask("gauge/getImplFiles", json!({"concept": false}))
+        .ask("gauge/getImplFiles", json!({"concept": concept}))
         .and_then(|answer| answer["result"].as_array().cloned())
         .into_iter()
         .flatten()
@@ -1049,7 +1055,13 @@ fn pass_on(
             logged(&message.body),
             request.waited().as_millis()
         ));
-        complete_code_actions(shared, output, answer, request.actions.clone(), log);
+        let folder = request
+            .document
+            .as_deref()
+            .and_then(path_of)
+            .and_then(|file| file.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| shared.project.clone());
+        complete_code_actions(shared, output, answer, request.actions.clone(), folder, log);
         return Ok(());
     }
     if let Some(request) = &answered
@@ -1099,13 +1111,15 @@ fn pass_on(
 
 /// Gives the editor the daemon's `answer` to a code action request on a
 /// step that has no implementation, with the helper's quick fixes for it,
-/// once the daemon has said which sources can take one, and with the
-/// helper's own `actions`.
+/// once the daemon has said which sources and which concept files can take
+/// one, and with the helper's own `actions`. A new concept file goes in
+/// `folder`, the folder of the file the step is in.
 fn complete_code_actions(
     shared: &Arc<Shared>,
     to_editor: &ToEditor,
     mut answer: Value,
     actions: Vec<Value>,
+    folder: PathBuf,
     log: &Log,
 ) {
     let shared = Arc::clone(shared);
@@ -1116,8 +1130,10 @@ fn complete_code_actions(
             shared: &shared,
             log: &log,
         };
-        let files = implementation_files(&mut daemon);
+        let files = implementation_files(&mut daemon, false);
         implement::answer(&mut answer, &files, &shared.project);
+        let concept_files = implementation_files(&mut daemon, true);
+        concept::answer(&mut answer, &concept_files, &shared.project, &folder);
         convert::answer(&mut answer, &actions);
         if let Err(error) = send(&mut to_editor, &answer, "helper -> zed", &log) {
             log.line(&format!("writing to the editor failed: {error}"));

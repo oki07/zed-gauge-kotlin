@@ -10,9 +10,8 @@
 //! (`gauge/putStubImpl`, answered by the runner). Zed has no list to pick
 //! from but its code action menu, so the helper puts one action per file
 //! into the daemon's answer instead of the command, each with a command of
-//! its own ([`COMMAND`]). That is the only command the helper declares, so
-//! Zed leaves Gauge's own commands, such as "Create concept", out of its
-//! menu.
+//! its own ([`COMMAND`]). The helper declares only its own commands (this
+//! one and [`concept::COMMAND`]), so Zed leaves Gauge's out of its menu.
 //!
 //! When Zed runs the command, the helper asks the daemon for the edit and
 //! answers Zed before it applies it: an edit made while Zed waits for the
@@ -30,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::concept;
 use crate::references::Daemon;
 use crate::router::path_of;
 use crate::stub;
@@ -56,13 +56,16 @@ pub trait Editor {
     fn show_error(&mut self, message: &str);
 }
 
-/// Declares the helper's command in the daemon's answer to `initialize`.
+/// The commands of the helper's quick fixes, which it declares.
+pub const COMMANDS: [&str; 2] = [COMMAND, concept::COMMAND];
+
+/// Declares the helper's commands in the daemon's answer to `initialize`.
 pub fn declare(answer: &mut Value) -> bool {
     match answer.pointer_mut("/result/capabilities") {
         Some(Value::Object(capabilities)) => {
             capabilities.insert(
                 "executeCommandProvider".to_string(),
-                json!({"commands": [COMMAND]}),
+                json!({"commands": COMMANDS}),
             );
             true
         }
@@ -115,6 +118,32 @@ pub fn answer(answer: &mut Value, files: &[String], project: &Path) -> bool {
         return false;
     }
     result.retain(|entry| gauge_stub(entry).is_none());
+    let files = listed(files, project);
+    let mut actions = Vec::new();
+    for stub in &stubs {
+        for (file, shown) in &files {
+            let title = format!("{TITLE} in {shown}");
+            actions.push(quick_fix(
+                &title,
+                COMMAND,
+                json!({"file": file, "code": stub}),
+            ));
+        }
+        let title = format!("{TITLE} in a new file");
+        actions.push(quick_fix(
+            &title,
+            COMMAND,
+            json!({"file": "", "code": stub}),
+        ));
+    }
+    result.splice(0..0, actions);
+    true
+}
+
+/// The files `files` (paths) a quick fix is offered for, with the name it
+/// gives each: the first [`LISTED`] by name, each named by its file name, or
+/// by its path from `project` when two of them share a name.
+pub fn listed(files: &[String], project: &Path) -> Vec<(String, String)> {
     let mut files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
     files.sort_by_key(|file| {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -122,9 +151,9 @@ pub fn answer(answer: &mut Value, files: &[String], project: &Path) -> bool {
     });
     files.truncate(LISTED);
     let name = |file: &Path| file.file_name().unwrap_or_default().to_owned();
-    let mut actions = Vec::new();
-    for stub in &stubs {
-        for file in &files {
+    files
+        .iter()
+        .map(|file| {
             let shared = files
                 .iter()
                 .filter(|other| name(other) == name(file))
@@ -138,21 +167,17 @@ pub fn answer(answer: &mut Value, files: &[String], project: &Path) -> bool {
             } else {
                 name(file).to_string_lossy().into_owned()
             };
-            let path = file.to_string_lossy();
-            actions.push(action(&format!("{TITLE} in {shown}"), &path, stub));
-        }
-        actions.push(action(&format!("{TITLE} in a new file"), "", stub));
-    }
-    result.splice(0..0, actions);
-    true
+            (file.to_string_lossy().into_owned(), shown)
+        })
+        .collect()
 }
 
-fn action(title: &str, file: &str, stub: &str) -> Value {
+/// A quick fix titled `title` that runs `command` with `argument`.
+pub fn quick_fix(title: &str, command: &str, argument: Value) -> Value {
     json!({
         "title": title,
         "kind": "quickfix",
-        "command": {"title": title, "command": COMMAND,
-                    "arguments": [{"file": file, "code": stub}]},
+        "command": {"title": title, "command": command, "arguments": [argument]},
     })
 }
 
@@ -173,42 +198,29 @@ pub fn create(daemon: &mut impl Daemon, editor: &mut impl Editor, arguments: &Va
     );
     // Answered before the edit is made: see the module's documentation.
     editor.answer(Value::Null);
-    let edit = match asked {
-        None => {
-            editor.show_error(
-                "The step implementation was not created: Gauge stopped before it answered",
-            );
-            return;
-        }
-        Some(answer) if answer.get("error").is_some() => {
-            let reason = answer["error"]["message"]
-                .as_str()
-                .unwrap_or("Gauge failed");
-            editor.show_error(&format!(
-                "The step implementation was not created: {reason}"
-            ));
-            return;
-        }
-        Some(answer) => answer["result"].clone(),
-    };
-    if let Err(reason) = show(editor, &edit) {
+    if let Err(reason) = result_of(asked).and_then(|edit| show(editor, &edit)) {
         editor.show_error(&format!(
             "The step implementation was not created: {reason}"
         ));
     }
 }
 
+/// The result of the daemon's answer `asked`, or why it gave none.
+pub fn result_of(asked: Option<Value>) -> Result<Value, String> {
+    match asked {
+        None => Err("Gauge stopped before it answered".to_string()),
+        Some(answer) if answer.get("error").is_some() => Err(answer["error"]["message"]
+            .as_str()
+            .unwrap_or("Gauge failed")
+            .to_string()),
+        Some(answer) => Ok(answer["result"].clone()),
+    }
+}
+
 /// Makes `edit`, the daemon's edit of one source, and shows that source
 /// with the caret on the name of the function it adds.
 fn show(editor: &mut impl Editor, edit: &Value) -> Result<(), String> {
-    let changes = edit["changes"].as_object().ok_or("Gauge gave no edit")?;
-    let [(uri, edits)] = changes.iter().collect::<Vec<_>>()[..] else {
-        return Err(format!("Gauge gave an edit of {} files", changes.len()));
-    };
-    let [text_edit] = edits.as_array().map(Vec::as_slice).unwrap_or_default() else {
-        return Err("Gauge gave an edit in more than one place".to_string());
-    };
-    let path = path_of(uri).ok_or_else(|| format!("Gauge named no file: {uri}"))?;
+    let (uri, text_edit) = one_edit(edit)?;
     let new_text = text_edit["newText"].as_str().unwrap_or_default();
     let start = &text_edit["range"]["start"];
     let name = stub::function_name_in(new_text).ok_or("Gauge gave no function")?;
@@ -218,7 +230,39 @@ fn show(editor: &mut impl Editor, edit: &Value) -> Result<(), String> {
     } else {
         name.character as u64
     };
-    let caret = json!({"line": line, "character": character});
+    apply(
+        editor,
+        &uri,
+        &text_edit,
+        TITLE,
+        json!({"line": line, "character": character}),
+    )
+}
+
+/// The file and the text edit of `edit`, a workspace edit of the daemon's
+/// that changes one place in one file.
+pub fn one_edit(edit: &Value) -> Result<(String, Value), String> {
+    let changes = edit["changes"].as_object().ok_or("Gauge gave no edit")?;
+    let [(uri, edits)] = changes.iter().collect::<Vec<_>>()[..] else {
+        return Err(format!("Gauge gave an edit of {} files", changes.len()));
+    };
+    let [text_edit] = edits.as_array().map(Vec::as_slice).unwrap_or_default() else {
+        return Err("Gauge gave an edit in more than one place".to_string());
+    };
+    Ok((uri.clone(), text_edit.clone()))
+}
+
+/// Makes `text_edit`, labelled `label`, in the file `uri`, and shows the
+/// file with the caret at `caret`. A file that is not on disk yet is
+/// written there with the edit's text, then opened.
+pub fn apply(
+    editor: &mut impl Editor,
+    uri: &str,
+    text_edit: &Value,
+    label: &str,
+    caret: Value,
+) -> Result<(), String> {
+    let path = path_of(uri).ok_or_else(|| format!("Gauge named no file: {uri}"))?;
     if path.exists() {
         // Opened and made the editor's current file first: an edit of a
         // file that is not is shown in a view of the edited lines.
@@ -228,7 +272,7 @@ fn show(editor: &mut impl Editor, edit: &Value) -> Result<(), String> {
         );
         let applied = editor.ask(
             "workspace/applyEdit",
-            json!({"label": TITLE, "edit": {"changes": {uri.as_str(): [text_edit]}}}),
+            json!({"label": label, "edit": {"changes": {uri: [text_edit]}}}),
         );
         if applied
             .as_ref()
@@ -242,7 +286,7 @@ fn show(editor: &mut impl Editor, edit: &Value) -> Result<(), String> {
             return Err(reason.to_string());
         }
     } else {
-        write_new(&path, new_text)?;
+        write_new(&path, text_edit["newText"].as_str().unwrap_or_default())?;
     }
     editor.ask(
         "window/showDocument",
