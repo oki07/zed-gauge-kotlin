@@ -31,7 +31,8 @@ const STOPPED_AFTER_GRACE: &str =
 
 /// `gauge daemon --lsp`, standing in. Start n writes n to `starts`, the
 /// pid of its runner (a sleep) to `runner.<n>` and every message it gets
-/// to `received.<n>`. It answers initialize, shutdown and test/ping, stops
+/// to `received.<n>`. It answers initialize, shutdown and test/ping, lists
+/// no concept files, stops
 /// its runner and exits on exit or at the end of its input, and exits on
 /// test/die without answering, leaving its runner. With a file `stops-at-once` it exits before reading
 /// anything, and with `second-stops-at-once` it does so on its second start
@@ -90,6 +91,7 @@ while IFS= read -r line; do
       case "$body" in
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
         *'"method":"shutdown"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}" ;;
+        *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
         *'"method":"test/ping"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":\"pong from start $n\"}" ;;
         *'"method":"exit"'*) kill "$(cat "runner.$n")"; exit 0 ;;
         *'"method":"test/die"'*) say; exit "$code" ;;

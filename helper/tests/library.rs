@@ -29,7 +29,8 @@ use serde_json::{Value, json};
 const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 
 /// `gauge`, standing in: it tells its version, answers initialize and
-/// shutdown, answers a definition with the file `definition`, keeps every
+/// shutdown, lists no concept files, answers a definition with the file
+/// `definition`, keeps every
 /// message it gets in `received`, and exits at the end of its input.
 const GAUGE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then
@@ -51,6 +52,7 @@ while IFS= read -r line; do
       case "$body" in
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
         *'"method":"shutdown"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}" ;;
+        *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
         *'"method":"textDocument/definition"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$(cat definition)}" ;;
       esac ;;
   esac

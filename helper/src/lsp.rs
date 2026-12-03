@@ -30,6 +30,12 @@
 //! whose answers the editor does not get; so is the command of the quick
 //! fixes, which also asks the editor to open a file and to edit it.
 //!
+//! The project's concept files, which the quick fixes and the actions that
+//! extract a concept offer, are asked for once, before the editor's
+//! `initialized` reaches the daemon, and are otherwise taken from the
+//! daemon's diagnostics ([`Session::concept_files`]): two requests that
+//! have Gauge list them at once can stop it.
+//!
 //! When the daemon stops without the editor having asked it to, the helper
 //! answers the requests it left unanswered with an error, starts it again
 //! and brings it to where the editor left the one before (see [`Session`]),
@@ -751,7 +757,10 @@ fn from_editor_one(
             log.line(&format!("zed -> helper {}", logged(&message.body)));
             run_command(shared, to_editor, value.clone(), log);
         }
-        None => pass_to_daemon(shared, message, log),
+        None => {
+            list_concept_files(shared, &value, log);
+            pass_to_daemon(shared, message, log);
+        }
     }
     kotlin.note(&value, to_editor);
 }
@@ -842,6 +851,19 @@ fn run_command(shared: &Arc<Shared>, to_editor: &ToEditor, request: Value, log: 
             implement::create(&mut daemon, &mut editor, arguments);
         }
     });
+}
+
+/// Asks the daemon for the project's concept files when `message`, one of
+/// the editor's, is `initialized`, before the daemon gets it: from then on
+/// it walks the project on its own as it validates it, and a listing asked
+/// now walks alone ([`Session::concept_files`]). Not before the daemon has
+/// answered `initialize`.
+fn list_concept_files(shared: &Shared, message: &Value, log: &Log) {
+    if message["method"] != "initialized" || !lock(&shared.state).session.ready {
+        return;
+    }
+    let files = implementation_files(&mut Asking { shared, log }, true);
+    lock(&shared.state).session.keep_concept_files(files);
 }
 
 /// The files a step implementation, or else a concept, can be added to, as
@@ -1194,9 +1216,9 @@ fn pass_on(
 /// step that has no implementation, the helper's quick fixes for it (which
 /// sources and which concept files can take one); on steps that can be
 /// extracted, the helper's actions that extract them (which concept
-/// files). Then the helper's own `actions`, and its `offer` to extract
-/// ([`extract::offer`]). A new concept file for a step goes in `folder`,
-/// the folder of the file the step is in.
+/// files, as the daemon has found them). Then the helper's own `actions`,
+/// and its `offer` to extract ([`extract::offer`]). A new concept file for
+/// a step goes in `folder`, the folder of the file the step is in.
 fn complete_code_actions(
     shared: &Arc<Shared>,
     to_editor: &ToEditor,
@@ -1218,7 +1240,7 @@ fn complete_code_actions(
             let files = implementation_files(&mut daemon, false);
             implement::answer(&mut answer, &files, &shared.project);
         }
-        let concept_files = implementation_files(&mut daemon, true);
+        let concept_files = lock(&shared.state).session.concept_files();
         if stubs {
             concept::answer(&mut answer, &concept_files, &shared.project, &folder);
         }

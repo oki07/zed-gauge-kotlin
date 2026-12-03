@@ -9,10 +9,11 @@
 //! and whether the steps selected can be extracted into a concept (see
 //! [`extract`]), found in the text of that moment. And the requests the
 //! helper sends the daemon itself, whose answers go to the helper and not
-//! to the editor, nor do the daemon's notices about them.
+//! to the editor, nor do the daemon's notices about them. And the project's
+//! concept files, as the daemon has found them ([`Session::concept_files`]).
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -57,6 +58,9 @@ pub struct Session {
     /// each answer goes, by the request's id.
     editor_asked: HashMap<String, Sender<Value>>,
     next_editor_asked: u64,
+    /// The concept files the daemon has listed or validated
+    /// ([`Session::concept_files`]).
+    concept_files: BTreeSet<PathBuf>,
     /// The editor asked the daemon to shut down or to exit.
     pub closing: bool,
     /// The running daemon has answered `initialize`.
@@ -227,6 +231,13 @@ impl Session {
             if method == "window/logMessage" && message["params"]["type"] == 1 {
                 self.last_logged_error = message["params"]["message"].as_str().map(str::to_string);
             }
+            if method == "textDocument/publishDiagnostics"
+                && let Some(uri) = message["params"]["uri"].as_str()
+                && uri.to_ascii_lowercase().ends_with(".cpt")
+                && let Some(file) = path_of(uri)
+            {
+                self.concept_files.insert(file);
+            }
             return None;
         }
         let request = self.pending.remove(&message.get("id")?.to_string())?;
@@ -234,6 +245,31 @@ impl Session {
             self.ready = true;
         }
         Some(request)
+    }
+
+    /// The project's concept files, as the daemon found them: those it
+    /// listed when it was asked ([`Session::keep_concept_files`]) and those
+    /// it has published diagnostics for since, which it does for each
+    /// concept file whenever it validates the project, empty or not (Gauge
+    /// 1.0 to 1.6, `validateConcepts`), without being asked. Only those that
+    /// are still files: a validation that read the folders before a file
+    /// was deleted may publish it after. So the helper asks the daemon to
+    /// list them once only: Gauge walks the project for a listing with a
+    /// map it does not lock (`util.FindConceptFilesIn`), on a goroutine of
+    /// its own, as it does for each validation, and two walks at once can
+    /// stop it ("concurrent map writes").
+    pub fn concept_files(&self) -> Vec<String> {
+        self.concept_files
+            .iter()
+            .filter(|file| file.is_file())
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Keeps the concept files the daemon listed, as paths.
+    pub fn keep_concept_files(&mut self, files: Vec<String>) {
+        self.concept_files
+            .extend(files.into_iter().map(PathBuf::from));
     }
 
     /// The id of a request the helper sends the editor itself, whose answer
@@ -381,6 +417,8 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::columns::Line;
 
@@ -771,5 +809,56 @@ mod tests {
         );
         let late = json!({"jsonrpc": "2.0", "id": id, "result": null});
         assert!(session.for_helper(late.to_string().as_bytes()));
+    }
+
+    #[test]
+    fn the_concept_files_are_those_listed_and_those_the_daemon_validated_that_are_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let listed = dir.path().join("a b \u{e9}\u{2192}.cpt");
+        let published = dir.path().join("c.cpt");
+        let deleted = dir.path().join("d.cpt");
+        for file in [&listed, &published] {
+            fs::write(file, "# A\n").unwrap();
+        }
+        let mut session = Session::default();
+        session.keep_concept_files(vec![listed.display().to_string()]);
+        let publish = |session: &mut Session, uri: String| {
+            let notice = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                                "params": {"uri": uri, "diagnostics": []}});
+            assert!(
+                session
+                    .note_from_daemon(notice.to_string().as_bytes())
+                    .is_none()
+            );
+        };
+        // As Gauge names them: percent-encoded, outside ASCII too.
+        let uri = |file: &Path| {
+            let mut uri = "file://".to_string();
+            for byte in file.display().to_string().bytes() {
+                match byte {
+                    b'/' | b'.' | b'-' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => {
+                        uri.push(byte as char)
+                    }
+                    _ => uri.push_str(&format!("%{byte:02X}")),
+                }
+            }
+            uri
+        };
+        for file in [&listed, &published, &deleted] {
+            publish(&mut session, uri(file));
+        }
+        publish(&mut session, uri(&dir.path().join("a.spec")));
+
+        assert_eq!(
+            session.concept_files(),
+            [
+                listed.display().to_string(),
+                published.display().to_string()
+            ]
+        );
+        // Kept when the daemon is started again, which finds the same files.
+        session.daemon_stopped();
+        fs::remove_file(&published).unwrap();
+        assert_eq!(session.concept_files(), [listed.display().to_string()]);
     }
 }

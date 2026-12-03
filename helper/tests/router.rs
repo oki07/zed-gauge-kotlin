@@ -19,8 +19,8 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// adds a line to `starts`, writes the pid of its runner (a sleep) to
 /// `runner` and every message it gets to `received`. It answers initialize with a definition and a
 /// workspace symbol provider, follows `initialized` with a request to
-/// register a file watcher, and answers definition and workspace/symbol
-/// requests with the name of its folder. It stops its runner and exits on
+/// register a file watcher, lists no concept files, and answers definition
+/// and workspace/symbol requests with the name of its folder. It stops its runner and exits on
 /// exit or at the end of its input. With a file `stops-at-once` in its
 /// folder it exits with 1 before reading anything, after printing the file
 /// `says-on-stderr` on its standard error. Asked for its version, it gives
@@ -50,6 +50,7 @@ while IFS= read -r line; do
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"definitionProvider\":true,\"workspaceSymbolProvider\":true}}}" ;;
         *'"method":"initialized"'*) answer '{"jsonrpc":"2.0","id":0,"method":"client/registerCapability","params":{"registrations":[{"id":"gauge-fileWatcher","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[]}}]}}' ;;
         *'"method":"shutdown"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}" ;;
+        *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
         *'"method":"exit"'*) kill "$(cat runner)"; exit 0 ;;
         *'"method":"textDocument/definition"'*|*'"method":"workspace/symbol"'*)
           answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":\"answered in $(basename "$PWD")\"}" ;;

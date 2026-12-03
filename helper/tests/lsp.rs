@@ -475,7 +475,8 @@ fn a_leading_tilde_in_the_settings_is_the_users_home() {
 /// `gauge daemon --lsp`, standing in, as Gauge counts columns: it answers
 /// initialize, and a completion with the range from the third byte of the
 /// line to the column it was asked at, as Gauge does at the end of a step
-/// line, and writes each message it gets to `received`.
+/// line, and a listing of the concept files with none, and writes each
+/// message it gets to `received`.
 const COUNTING_GAUGE: &str = r#"#!/bin/sh
 [ "$1" = --version ] && exit 0
 answer() {
@@ -489,9 +490,10 @@ while IFS= read -r line; do
     "")
       body=$(dd bs=1 count="$length" 2>/dev/null)
       printf '%s\n' "$body" >> received
-      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":([0-9]+).*/\1/p')
+      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
       case "$body" in
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
+        *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
         *'"method":"textDocument/completion"'*)
           at=$(printf '%s' "$body" | sed -n -E 's/.*"character":([0-9]+).*/\1/p')
           answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"step\",\"textEdit\":{\"range\":{\"start\":{\"line\":4,\"character\":2},\"end\":{\"line\":4,\"character\":$at}},\"newText\":\"step\"}}]}}" ;;
@@ -960,7 +962,8 @@ fn folding_ranges_are_declared_and_given_by_the_helper_from_the_open_text() {
 /// request for the lenses of a concept file's copy is answered with
 /// nothing, as Gauge does when it gets it before the copy is open. A
 /// definition that is an error is first logged with its request's id and
-/// shown, as Gauge does. Asked for the uses of `Crash {}`, it exits.
+/// shown, as Gauge does. Asked for the uses of `Crash {}`, it exits. It
+/// lists no concept files.
 const REFERENCES_GAUGE: &str = r#"#!/bin/sh
 [ "$1" = --version ] && exit 0
 answer() {
@@ -981,6 +984,7 @@ while IFS= read -r line; do
       asked=$(printf '%s' "$body" | sed -n -E 's/.*"line":([0-9]+).*/\1/p')
       case "$body" in
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"definitionProvider\":true}}}" ;;
+        *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
         *'"method":"textDocument/definition"'*)
           error=$(sed -n -E 's/.*"message":"([^"]*)".*/\1/p' "definition-$asked.json")
           if [ -n "$error" ]; then
@@ -1729,7 +1733,7 @@ fn a_quick_fix_adds_a_concept_heading_to_a_concept_file_as_the_editor_has_it() {
 
 /// A `gauge` that renames as Gauge's daemon answers a rename: with the
 /// edits in `rename.json` in the project's folder, its `ID` replaced by the
-/// request's id.
+/// request's id. It lists no concept files.
 const RENAMING_GAUGE: &str = r#"#!/bin/sh
 [ "$1" = --version ] && exit 0
 answer() {
@@ -1743,9 +1747,10 @@ while IFS= read -r line; do
     "")
       body=$(dd bs=1 count="$length" 2>/dev/null)
       printf '%s\n' "$body" >> received
-      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":([0-9]+).*/\1/p')
+      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
       case "$body" in
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"renameProvider\":true}}}" ;;
+        *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
         *'"method":"textDocument/rename"'*) answer "$(sed -e "s/\"ID\"/$id/" rename.json)" ;;
       esac ;;
   esac
