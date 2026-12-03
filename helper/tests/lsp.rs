@@ -1386,7 +1386,7 @@ fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
     let undefined = json!({"range": {"start": {"line": 2, "character": 0},
                                      "end": {"line": 2, "character": 7}},
                            "severity": 1, "message": "Step implementation not found"});
-    let mut reported = undefined.clone();
+    let mut reported = undefined;
     reported["code"] = json!("STUB");
     fs::write(
         project.join("diagnostics.json"),
@@ -1433,8 +1433,7 @@ fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
     };
 
     send(
-        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"capabilities": {
-        "textDocument": {"publishDiagnostics": {"dataSupport": true}}}}}),
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"capabilities": {}}}),
     );
     let initialized = next(&|m| m["id"] == 0);
     assert_eq!(
@@ -1447,17 +1446,15 @@ fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
         "textDocument": {"uri": spec, "languageId": "gauge", "version": 0,
                          "text": "# A\n## B\n* Go\n"}}}),
     );
-    // The suggested function is not shown after the message.
+    // Gauge's diagnostic, with the suggested function as its code.
     let published = next(&|m| m["method"] == "textDocument/publishDiagnostics");
-    let mut kept = undefined.clone();
-    kept["data"] = json!({"stub": "STUB"});
-    assert_eq!(published["params"]["diagnostics"], json!([kept]));
+    assert_eq!(published["params"]["diagnostics"], json!([reported]));
 
     let at = json!({"line": 2, "character": 3});
     send(
         json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/codeAction", "params": {
         "textDocument": {"uri": spec}, "range": {"start": at, "end": at},
-        "context": {"diagnostics": [kept]}}}),
+        "context": {"diagnostics": [reported]}}}),
     );
     let actions = next(&|m| m["id"] == 1);
     let titles: Vec<&str> = actions["result"]
@@ -1473,14 +1470,6 @@ fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
             "Create step implementation in a new file"
         ]
     );
-    // The daemon read the function from the code, as it put it there.
-    let received = fs::read_to_string(project.join("received")).unwrap();
-    let asked = received
-        .lines()
-        .find(|line| line.contains("textDocument/codeAction"))
-        .unwrap();
-    assert!(asked.contains(r#""code":"STUB""#), "{asked}");
-
     send(
         json!({"jsonrpc": "2.0", "id": 2, "method": "workspace/executeCommand",
                 "params": actions["result"][0]["command"].clone()}),

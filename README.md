@@ -210,8 +210,9 @@ instead. Zed's `go_to_definition_fallback` setting, `"none"`, turns that
 off.
 
 A step that has neither an implementation nor a concept is underlined as
-an error, in specifications and in concepts, and a quick fix writes a
-Kotlin function for it ([Creating a step
+an error, in specifications and in concepts. Zed shows the Kotlin
+function Gauge suggests for it in brackets after the message, and a
+quick fix writes that function into a Kotlin file ([Creating a step
 implementation](#creating-a-step-implementation)). The underline covers
 the step's line, not a table under it. Gauge checks the steps of a concept where a
 specification uses that concept, so a step in a concept that no

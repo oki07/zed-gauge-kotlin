@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 use crate::columns;
 use crate::completion::{self, Asked};
 use crate::convert;
-use crate::implement;
 
 /// The id of the `initialize` request the helper sends to a daemon it has
 /// started again. The editor's ids are its own; a string with the helper's
@@ -119,12 +118,6 @@ impl Session {
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
-            if method == "textDocument/codeAction" && self.editor_keeps_data() {
-                let mut restored = message.clone();
-                if implement::restore_stubs(&mut restored) {
-                    for_daemon = Some(restored);
-                }
-            }
             self.pending.insert(
                 id.to_string(),
                 Request {
@@ -204,12 +197,6 @@ impl Session {
             self.ready = true;
         }
         Some(request)
-    }
-
-    /// Whether the editor keeps a diagnostic's `data` for its code action
-    /// requests, as it said when it initialized.
-    pub fn editor_keeps_data(&self) -> bool {
-        self.initialize.as_ref().is_some_and(implement::keeps_data)
     }
 
     /// The id of a request the helper sends the editor itself, whose answer

@@ -22,9 +22,8 @@
 //! editor has open, is written to disk and then opened.
 //!
 //! Gauge keeps the suggested function in the step's diagnostic, as its
-//! `code`, which Zed shows in brackets after the message. When the editor
-//! keeps a diagnostic's `data` for its code action requests, the helper
-//! moves the function there, and back into `code` on its way to the daemon.
+//! `code`, which its code action reads back; Zed shows it in brackets after
+//! the message.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,9 +45,6 @@ const TITLE: &str = "Create step implementation";
 /// How many sources the quick fixes name at most; a project with more
 /// adds a function to the others by hand, or puts it in a new source.
 const LISTED: usize = 10;
-
-/// The key of the suggested function in a diagnostic's `data`.
-const DATA_KEY: &str = "stub";
 
 /// The editor, asked by the helper itself.
 pub trait Editor {
@@ -72,74 +68,6 @@ pub fn declare(answer: &mut Value) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether the editor that sent `initialize` keeps a diagnostic's `data`
-/// for its code action requests.
-pub fn keeps_data(initialize: &Value) -> bool {
-    initialize
-        .pointer("/params/capabilities/textDocument/publishDiagnostics/dataSupport")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// Moves the suggested function of each diagnostic of the daemon's
-/// `textDocument/publishDiagnostics` notice from its `code` into its
-/// `data`. False when the notice has none.
-pub fn hide_stubs(notice: &mut Value) -> bool {
-    if notice["method"] != "textDocument/publishDiagnostics" {
-        return false;
-    }
-    let Some(diagnostics) = notice
-        .pointer_mut("/params/diagnostics")
-        .and_then(Value::as_array_mut)
-    else {
-        return false;
-    };
-    let mut moved = false;
-    for diagnostic in diagnostics {
-        let Some(object) = diagnostic.as_object_mut() else {
-            continue;
-        };
-        if !object
-            .get("code")
-            .and_then(Value::as_str)
-            .is_some_and(|code| !code.is_empty())
-        {
-            continue;
-        }
-        if let Some(code) = object.remove("code") {
-            object.insert("data".to_string(), json!({DATA_KEY: code}));
-            moved = true;
-        }
-    }
-    moved
-}
-
-/// Puts the suggested function of each diagnostic the editor's
-/// `textDocument/codeAction` request gives back into its `code`, as the
-/// daemon reads it. False when the request has none.
-pub fn restore_stubs(request: &mut Value) -> bool {
-    if request["method"] != "textDocument/codeAction" {
-        return false;
-    }
-    let Some(diagnostics) = request
-        .pointer_mut("/params/context/diagnostics")
-        .and_then(Value::as_array_mut)
-    else {
-        return false;
-    };
-    let mut restored = false;
-    for diagnostic in diagnostics {
-        let Some(code) = diagnostic["data"][DATA_KEY].as_str().map(str::to_string) else {
-            continue;
-        };
-        if let Some(object) = diagnostic.as_object_mut() {
-            object.insert("code".to_string(), Value::String(code));
-            restored = true;
-        }
-    }
-    restored
 }
 
 /// The suggested functions in the daemon's answer to a code action
@@ -436,42 +364,6 @@ mod tests {
         let mut empty = gauge_answer("");
         assert!(!answer(&mut empty, &[], Path::new("/p")));
         assert_eq!(empty, gauge_answer(""));
-    }
-
-    #[test]
-    fn the_function_goes_from_code_to_data_and_back() {
-        let mut notice = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-        "params": {"uri": "file:///p/a.spec", "diagnostics": [
-            {"message": "Step implementation not found", "code": "STUB", "severity": 1},
-            {"message": "Duplicate step implementation found", "code": "", "severity": 1},
-        ]}});
-        assert!(hide_stubs(&mut notice));
-        assert_eq!(
-            notice["params"]["diagnostics"],
-            json!([
-                {"message": "Step implementation not found", "data": {"stub": "STUB"}, "severity": 1},
-                {"message": "Duplicate step implementation found", "code": "", "severity": 1},
-            ])
-        );
-        let mut request = json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/codeAction",
-            "params": {"context": {"diagnostics": [notice["params"]["diagnostics"][0].clone()]}}});
-        assert!(restore_stubs(&mut request));
-        assert_eq!(
-            request["params"]["context"]["diagnostics"][0]["code"],
-            "STUB"
-        );
-        assert!(!hide_stubs(
-            &mut json!({"method": "textDocument/publishDiagnostics",
-            "params": {"diagnostics": [{"message": "x"}]}})
-        ));
-    }
-
-    #[test]
-    fn the_editor_keeps_data_only_when_it_says_so() {
-        let said = json!({"params": {"capabilities": {"textDocument": {
-            "publishDiagnostics": {"dataSupport": true}}}}});
-        assert!(keeps_data(&said));
-        assert!(!keeps_data(&json!({"params": {"capabilities": {}}})));
     }
 
     #[derive(Default)]
