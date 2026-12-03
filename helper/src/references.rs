@@ -18,12 +18,14 @@
 //!
 //! Gauge gives the lenses of a concept file only while an editor has the
 //! file open, and places a concept by the file as it was last saved. So the
-//! helper opens a copy of the saved file, under a name of its own so that no
-//! document of the editor's is touched, and closes it again. Gauge takes
+//! helper opens a copy of the saved file, under a name of its own for each
+//! lookup so that no document of the editor's nor another lookup's is
+//! touched, and closes it again. Gauge takes
 //! each message on its own, so a request for the copy's lenses can come
 //! before the copy is open: it is asked again until they are there.
 
 use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
@@ -36,8 +38,12 @@ const NOT_FOUND: &str = "Step implementation not found for step : ";
 /// The command of the lens that gives a step's value.
 const SHOW_REFERENCES: &str = "gauge.showReferences";
 
-/// What is added to a concept file's URI to name its copy.
+/// What ends the name of a concept file's copy, after the file's URI and
+/// the copy's number.
 const COPY: &str = ".gauge-kotlin-helper.cpt";
+
+/// The number of the next copy of a concept file.
+static COPIES: AtomicU64 = AtomicU64::new(1);
 
 /// How many times the lenses of a concept file's copy are asked for. Gauge
 /// has had the copy by the second time whenever this was tried.
@@ -111,7 +117,7 @@ fn values(daemon: &mut impl Daemon, definition: &Value) -> Option<Vec<String>> {
     let Some(text) = path_of(uri).and_then(|path| fs::read_to_string(path).ok()) else {
         return Some(Vec::new());
     };
-    let copy = format!("{uri}{COPY}");
+    let copy = format!("{uri}.{}{COPY}", COPIES.fetch_add(1, Ordering::Relaxed));
     daemon.tell(
         "textDocument/didOpen",
         json!({"textDocument": {"uri": copy, "languageId": "gauge", "version": 0, "text": text}}),
@@ -160,6 +166,8 @@ mod tests {
         /// Lens requests for a concept file's copy answered with nothing
         /// before the copy's lenses.
         missed: usize,
+        /// The lenses of any copy of a concept file: line and step value.
+        copy_lenses: Vec<(u64, &'static str)>,
     }
 
     impl Scripted {
@@ -168,6 +176,7 @@ mod tests {
                 answers,
                 heard: Vec::new(),
                 missed: 0,
+                copy_lenses: Vec::new(),
             }
         }
 
@@ -182,15 +191,18 @@ mod tests {
     impl Daemon for Scripted {
         fn ask(&mut self, method: &str, params: Value) -> Option<Value> {
             self.heard.push((method.to_string(), params.clone()));
-            if method == "textDocument/codeLens"
-                && params["textDocument"]["uri"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with(COPY)
-                && self.missed > 0
-            {
-                self.missed -= 1;
-                return Some(json!({"result": null}));
+            let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+            if method == "textDocument/codeLens" && uri.ends_with(COPY) {
+                if self.missed > 0 {
+                    self.missed -= 1;
+                    return Some(json!({"result": null}));
+                }
+                let lenses: Vec<Value> = self
+                    .copy_lenses
+                    .iter()
+                    .map(|(line, value)| lens(uri, *line, value))
+                    .collect();
+                return Some(json!({"result": lenses}));
             }
             self.answers
                 .iter()
@@ -291,16 +303,12 @@ mod tests {
         let text = "# Start\n\n* Go\n\n# Count <a> as <b>\n\n* Go\n";
         fs::write(&file, text).unwrap();
         let concept = uri_of(&file);
-        let copy = format!("{concept}{COPY}");
         let found = vec![place(SPEC, 18, 37), place(&concept, 9, 36)];
         let mut daemon = Scripted::new(vec![
             definition(SPEC, 18, json!({"result": place(&concept, 4, 18)})),
-            lenses(
-                &copy,
-                vec![lens(&copy, 0, "Start"), lens(&copy, 4, "Count {} as {}")],
-            ),
             uses_of("Count {} as {}", found.clone()),
         ]);
+        daemon.copy_lenses = vec![(0, "Start"), (4, "Count {} as {}")];
         daemon.missed = 2;
         assert_eq!(uses(&mut daemon, &at(SPEC, 18)), Some(Value::Array(found)));
         assert_eq!(
@@ -315,12 +323,24 @@ mod tests {
                 "gauge/stepReferences",
             ]
         );
+        let copy = daemon.heard[1].1["textDocument"]["uri"].clone();
+        let name = copy.as_str().unwrap();
+        assert!(
+            name.starts_with(&format!("{concept}.")) && name.ends_with(COPY),
+            "{name}"
+        );
         assert_eq!(
             daemon.heard[1].1,
             json!({"textDocument": {"uri": copy, "languageId": "gauge", "version": 0,
                                     "text": text}})
         );
+        assert_eq!(daemon.heard[2].1, json!({"textDocument": {"uri": copy}}));
         assert_eq!(daemon.heard[5].1, json!({"textDocument": {"uri": copy}}));
+
+        // Another lookup has a copy of its own.
+        uses(&mut daemon, &at(SPEC, 18));
+        assert_eq!(daemon.heard[8].0, "textDocument/didOpen");
+        assert_ne!(daemon.heard[8].1["textDocument"]["uri"], copy);
     }
 
     #[test]

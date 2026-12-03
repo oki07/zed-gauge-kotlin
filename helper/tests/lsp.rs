@@ -1004,7 +1004,6 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
     let spec = uri("specs/a.spec");
     let kotlin = uri("src/test/kotlin/Steps.kt");
     let concept = uri("specs/c.cpt");
-    let copy = format!("{concept}.gauge-kotlin-helper.cpt");
     let place = |uri: &str, line: u64| {
         json!({"uri": uri, "range": {"start": {"line": line, "character": 0},
                                      "end": {"line": line, "character": 20}}})
@@ -1045,7 +1044,9 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
     );
     write(
         "lenses-copy.json",
-        json!({"result": [lens(&copy, 0, "Start"), lens(&copy, 4, "Count {} as {}")]}),
+        // Gauge names the copy in its lenses; the helper reads only their
+        // lines and values.
+        json!({"result": [lens(&concept, 0, "Start"), lens(&concept, 4, "Count {} as {}")]}),
     );
     write(
         "uses-Fly.json",
@@ -1152,6 +1153,8 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
         .iter()
         .find(|m| m["method"] == "textDocument/didOpen")
         .unwrap();
+    let copy = &copy_opened["params"]["textDocument"]["uri"];
+    assert!(copy.as_str().unwrap().starts_with(&format!("{concept}.")));
     assert_eq!(
         copy_opened["params"]["textDocument"],
         json!({"uri": copy, "languageId": "gauge", "version": 0, "text": concept_text})
@@ -1160,6 +1163,6 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
         received
             .iter()
             .any(|m| m["method"] == "textDocument/didClose"
-                && m["params"]["textDocument"]["uri"] == copy)
+                && m["params"]["textDocument"]["uri"] == *copy)
     );
 }
