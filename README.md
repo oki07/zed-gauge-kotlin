@@ -181,11 +181,11 @@ The same works from a Kotlin step function: put the caret on the
 function's name, or on its `@Step` annotation, and choose Find All
 References. Zed lists the uses of each of the function's texts, in the
 specifications and concepts, together with what Zed's Kotlin extension
-finds, such as calls of the function from Kotlin; when there is only one
-place in all, Zed goes straight to it. On a parameter, a type or a line
-of the function's body, only the Kotlin extension answers. Zed asks the
-helper about Kotlin files only when its Kotlin extension is installed;
-without it, specifications and concepts work as before.
+finds, such as the function's declaration and its calls from Kotlin. On
+a parameter, a type or a line of the function's body, only the Kotlin
+extension answers. Zed asks the helper about Kotlin files only when its
+Kotlin extension is installed; without it, specifications and concepts
+work as before.
 
 Zed also lists a step's uses when go to definition has no place to go
 to, as on a step with no implementation or a library step without
