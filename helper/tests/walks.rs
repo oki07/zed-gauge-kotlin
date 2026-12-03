@@ -6,9 +6,9 @@
 //! stop it ("concurrent map writes"). The daemon here is played by the
 //! check itself, through two named pipes that a stand-in `gauge` connects
 //! the helper to: it holds its answer to each such request for a while and
-//! notes any other that arrives meanwhile, and it validates as Gauge does,
-//! publishing diagnostics for each concept file, when a file is reported
-//! changed.
+//! notes any other that arrives meanwhile, and it validates as Gauge does
+//! after each notice of a document, walking the project and publishing
+//! diagnostics at the end.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -29,6 +29,9 @@ const PATIENCE: Duration = Duration::from_secs(20);
 
 /// How long the daemon holds its answer to a request that walks.
 const HOLD: Duration = Duration::from_millis(300);
+
+/// How long one of the daemon's validations takes.
+const RUN: Duration = Duration::from_millis(150);
 
 /// `gauge`, standing in: tells a supported version, and as the daemon
 /// passes what it gets to the pipe `daemon.in` and says what comes on the
@@ -85,6 +88,8 @@ struct Seen {
     walks: Vec<(Value, Vec<Value>)>,
     /// The method of every message, in order.
     methods: Vec<String>,
+    /// How many validations ended.
+    validations: usize,
 }
 
 impl Seen {
@@ -112,13 +117,17 @@ impl Seen {
 
 /// Plays the daemon until the helper closes its input: answers at once,
 /// except for a request that walks, whose answer it holds for [`HOLD`].
-/// It lists `listed` as the project's concept files, and when a file is
-/// reported changed it validates, publishing an empty list of diagnostics
-/// for each of `validated`.
+/// It lists `listed` as the project's concept files. After each notice of a
+/// document it validates as Gauge does, one validation at a time with one
+/// more waiting, for [`RUN`] (or for good, when `run` is `None`), and at the
+/// end publishes an empty list of diagnostics for each of `validated`. A
+/// request that walks while a validation runs, and a notice while a request
+/// that walks is held, are noted.
 fn play_daemon(
     project: &Path,
     listed: Vec<String>,
     validated: Vec<String>,
+    run: Option<Duration>,
 ) -> thread::JoinHandle<Seen> {
     let input = project.join("daemon.in");
     let output = project.join("daemon.out");
@@ -137,10 +146,16 @@ fn play_daemon(
         let mut seen = Seen::default();
         // Answers held, with when each is due.
         let mut held: Vec<(Instant, Value)> = Vec::new();
+        // When the validation running ends, and whether one waits.
+        let mut running: Option<Instant> = None;
+        let mut waiting = false;
+        let far = || Instant::now() + PATIENCE * 100;
         loop {
             let wait = held
                 .iter()
-                .map(|(due, _)| due.saturating_duration_since(Instant::now()))
+                .map(|(due, _)| *due)
+                .chain(running)
+                .map(|due| due.saturating_duration_since(Instant::now()))
                 .min()
                 .unwrap_or(PATIENCE);
             match received.recv_timeout(wait) {
@@ -151,10 +166,13 @@ fn play_daemon(
                     let answer =
                         |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
                     if walks(&message) {
-                        let during = held
+                        let mut during: Vec<Value> = held
                             .iter()
                             .map(|(_, answer)| answer["id"].clone())
                             .collect();
+                        if running.is_some() {
+                            during.push(json!("a validation"));
+                        }
                         seen.walks.push((message.clone(), during));
                         let result = if message["method"] == "gauge/getImplFiles" {
                             json!(listed)
@@ -164,12 +182,18 @@ fn play_daemon(
                         held.push((Instant::now() + HOLD, answer(result)));
                         continue;
                     }
-                    if message["method"] == "workspace/didChangeWatchedFiles" {
-                        for file in &validated {
-                            let notice = json!({"jsonrpc": "2.0",
-                                "method": "textDocument/publishDiagnostics",
-                                "params": {"uri": format!("file://{file}"), "diagnostics": []}});
-                            output.write_all(&frame(&notice)).unwrap();
+                    if validated_after(&message) {
+                        let during: Vec<Value> = held
+                            .iter()
+                            .map(|(_, answer)| answer["id"].clone())
+                            .collect();
+                        if !during.is_empty() {
+                            seen.walks.push((message.clone(), during));
+                        }
+                        if running.is_none() {
+                            running = Some(run.map_or_else(far, |run| Instant::now() + run));
+                        } else {
+                            waiting = true;
                         }
                     }
                     let result = match message["method"].as_str() {
@@ -198,8 +222,32 @@ fn play_daemon(
             for (_, answer) in due {
                 output.write_all(&frame(&answer)).unwrap();
             }
+            if running.is_some_and(|end| end <= now) {
+                for file in &validated {
+                    let notice = json!({"jsonrpc": "2.0",
+                        "method": "textDocument/publishDiagnostics",
+                        "params": {"uri": format!("file://{file}"), "diagnostics": []}});
+                    output.write_all(&frame(&notice)).unwrap();
+                }
+                seen.validations += 1;
+                running =
+                    std::mem::take(&mut waiting).then(|| run.map_or_else(far, |run| now + run));
+            }
         }
     })
+}
+
+/// Whether Gauge validates the project after `message`.
+fn validated_after(message: &Value) -> bool {
+    message.get("id").is_none()
+        && [
+            "initialized",
+            "textDocument/didOpen",
+            "textDocument/didChange",
+            "textDocument/didClose",
+            "workspace/didChangeWatchedFiles",
+        ]
+        .contains(&message["method"].as_str().unwrap_or(""))
 }
 
 /// A Gauge project whose `gauge` is the stand-in, with its pipes.
@@ -358,7 +406,12 @@ fn no_two_walks_and_the_concept_files_listed_once_then_taken_from_gauge_s_diagno
     let a = project.join("specs/a.cpt").display().to_string();
     let b = project.join("specs/b.cpt").display().to_string();
     fs::write(&a, "# A\n").unwrap();
-    let daemon = play_daemon(&project, vec![a.clone()], vec![a.clone(), b.clone()]);
+    let daemon = play_daemon(
+        &project,
+        vec![a.clone()],
+        vec![a.clone(), b.clone()],
+        Some(RUN),
+    );
     let mut editor = Editor::start(&project, &bin);
     // What each code action offered to create the concept in, by its id.
     let mut offers = Vec::new();
@@ -414,5 +467,85 @@ fn no_two_walks_and_the_concept_files_listed_once_then_taken_from_gauge_s_diagno
             (json!(5), both),
             (json!(7), vec![a]),
         ]
+    );
+}
+
+fn change(version: u64) -> Value {
+    json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": "file:///project/specs/a.spec", "version": version},
+        "contentChanges": [{"text": "# A\n"}]}})
+}
+
+/// The helper on a project whose daemon validates for `run` after each
+/// notice, published to the editor as the validation of `specs/a.spec`,
+/// initialized, and the first validation over.
+fn initialized(dir: &Path, run: Option<Duration>) -> (PathBuf, Editor, thread::JoinHandle<Seen>) {
+    let (project, bin) = project(dir);
+    let spec = project.join("specs/a.spec").display().to_string();
+    let daemon = play_daemon(&project, Vec::new(), vec![spec.clone()], run);
+    let mut editor = Editor::start(&project, &bin);
+    editor.send(&[json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})]);
+    editor.answers(&[0]);
+    editor.send(&[json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})]);
+    if run.is_some() {
+        editor.published(&spec);
+    }
+    (project, editor, daemon)
+}
+
+#[test]
+fn a_rename_waits_for_gauge_s_validations_and_a_notice_waits_for_a_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, mut editor, daemon) = initialized(dir.path(), Some(RUN));
+    let spec = project.join("specs/a.spec").display().to_string();
+
+    // A notice and a rename at once: the rename goes when the validation
+    // the notice started has ended.
+    editor.send(&[change(1), rename(1)]);
+    editor.answers(&[1]);
+
+    // A validation running and one waiting when the rename comes.
+    editor.send(&[change(2)]);
+    thread::sleep(RUN / 3);
+    editor.send(&[change(3), reported("/project/src/Steps.kt"), rename(2)]);
+    editor.answers(&[2]);
+
+    // A rename in flight: the notices that come meanwhile wait for its
+    // answer, and what comes after them waits too.
+    editor.send(&[
+        rename(3),
+        change(4),
+        reported("/project/specs/b.cpt"),
+        code_action(4, 0),
+    ]);
+    editor.answers(&[3, 4]);
+    editor.published(&spec);
+
+    editor.leave();
+    let seen = daemon.join().unwrap();
+    assert_eq!(seen.overlaps(), Vec::<String>::new());
+    assert_eq!(seen.count("textDocument/rename"), 3);
+    // After initialized, then one for each of the first two notices, two
+    // for the three that came while one ran, and one for those after the
+    // last rename.
+    assert_eq!(seen.validations, 5);
+}
+
+#[test]
+fn a_rename_goes_when_gauge_has_said_nothing_of_its_validation_for_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    // A daemon whose validations never end.
+    let (project, mut editor, daemon) = initialized(dir.path(), None);
+    editor.send(&[change(1), rename(1)]);
+    let sent = Instant::now();
+    editor.answers(&[1]);
+    let waited = sent.elapsed();
+    editor.leave();
+    drop(daemon);
+    assert!(waited >= Duration::from_millis(4500), "{waited:?}");
+    let log = fs::read_to_string(project.join("logs/gauge-kotlin-helper.log")).unwrap();
+    assert!(
+        log.contains(" ms, until Gauge had not said it finished validating the project for 5 s"),
+        "{log}"
     );
 }

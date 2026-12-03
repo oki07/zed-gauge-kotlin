@@ -30,7 +30,10 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 
 /// `gauge`, standing in: it tells its version, answers initialize and
 /// shutdown, lists no concept files (once the file `hold-listing` is gone),
-/// answers a definition with the file `definition`, keeps every
+/// renames nothing (once the file `hold-rename` is gone), validates on each
+/// notice of a document at once, publishing the diagnostics of a
+/// specification, answers a definition with the file `definition`, keeps
+/// every
 /// message it gets in `received`, and exits at the end of its input.
 const GAUGE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then
@@ -55,6 +58,11 @@ while IFS= read -r line; do
         *'"method":"gauge/getImplFiles"'*)
           while [ -e hold-listing ]; do sleep 0.1; done
           answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
+        *'"method":"textDocument/rename"'*)
+          while [ -e hold-rename ]; do sleep 0.1; done
+          answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"changes\":{}}}" ;;
+        *'"method":"initialized"'*|*'"method":"textDocument/did'*|*'"method":"workspace/didChangeWatchedFiles"'*)
+          answer '{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///x/a.spec","diagnostics":[]}}' ;;
         *'"method":"textDocument/definition"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$(cat definition)}" ;;
       esac ;;
   esac
@@ -381,6 +389,58 @@ fn a_change_of_the_library_steps_waits_while_the_concept_files_are_listed_at_the
         at("gauge/getImplFiles") < at("initialized")
             && at("initialized") < at("workspace/didChangeWatchedFiles"),
         "{methods:?}"
+    );
+}
+
+#[test]
+fn a_change_of_the_library_steps_waits_while_a_rename_is_in_flight() {
+    let project = Project::new(&[LIB]);
+    library(&project.at(LIB), &["Greet <name>"]);
+    let helper = Helper::start(&project);
+    eventually("the library steps are read", || project.told_changed() == 1);
+    helper.leave();
+    let sent = || {
+        project
+            .log()
+            .matches(
+                r#"helper -> gauge {"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles""#,
+            )
+            .count()
+    };
+    assert_eq!(sent(), 1);
+
+    // The library built again while Gauge renames, walking the project as
+    // the validation the notice would start does.
+    fs::write(project.path.join("hold-rename"), "").unwrap();
+    let mut helper = Helper::start(&project);
+    helper.send(
+        json!({"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {
+        "textDocument": {"uri": "file:///x/a.spec"},
+        "position": {"line": 2, "character": 4}, "newName": "Greet"}}),
+    );
+    eventually("Gauge has the rename", || {
+        project.received().contains("textDocument/rename")
+    });
+    library(
+        &project.at(LIB),
+        &["Greet <name>", "A step the library gained"],
+    );
+    eventually("the library steps are read again", || {
+        project.log().contains("library steps: read again ")
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(sent(), 1, "{}", project.log());
+
+    fs::remove_file(project.path.join("hold-rename")).unwrap();
+    helper.wait_for(|message| message["id"] == 5);
+    eventually("the daemon is told that the library steps changed", || {
+        project.told_changed() == 2
+    });
+    helper.leave();
+    assert!(
+        project.log().contains("a notice of the helper's was held "),
+        "{}",
+        project.log()
     );
 }
 

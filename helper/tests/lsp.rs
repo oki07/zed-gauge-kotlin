@@ -1733,7 +1733,8 @@ fn a_quick_fix_adds_a_concept_heading_to_a_concept_file_as_the_editor_has_it() {
 
 /// A `gauge` that renames as Gauge's daemon answers a rename: with the
 /// edits in `rename.json` in the project's folder, its `ID` replaced by the
-/// request's id. It lists no concept files.
+/// request's id. It lists no concept files, and validates on each notice of
+/// a document at once, publishing the document's diagnostics.
 const RENAMING_GAUGE: &str = r#"#!/bin/sh
 [ "$1" = --version ] && exit 0
 answer() {
@@ -1752,6 +1753,9 @@ while IFS= read -r line; do
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"renameProvider\":true}}}" ;;
         *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
         *'"method":"textDocument/rename"'*) answer "$(sed -e "s/\"ID\"/$id/" rename.json)" ;;
+        *'"method":"textDocument/did'*)
+          uri=$(printf '%s' "$body" | sed -n -E 's/.*"uri":"([^"]*)".*/\1/p')
+          answer "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"$uri\",\"diagnostics\":[]}}" ;;
       esac ;;
   esac
 done

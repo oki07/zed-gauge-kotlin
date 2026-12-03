@@ -10,9 +10,11 @@
 //! [`extract`]), found in the text of that moment. And the requests the
 //! helper sends the daemon itself, whose answers go to the helper and not
 //! to the editor, nor do the daemon's notices about them. And the project's
-//! concept files, as the daemon has found them ([`Session::concept_files`]).
+//! concept files, as the daemon has found them ([`Session::concept_files`]),
+//! and whether the daemon is still validating the project after a notice
+//! ([`Session::validating`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -32,6 +34,23 @@ pub const REPLAY_INITIALIZE_ID: &str = "gauge-kotlin-helper:initialize";
 
 /// The start of the ids of the other requests the helper sends a daemon.
 const ASKED_ID: &str = "gauge-kotlin-helper:asked:";
+
+/// The editor's request that renames a step. Gauge reads every concept file
+/// of the project for it, walking the project as a validation does.
+const RENAME: &str = "textDocument/rename";
+
+/// The notices after each of which Gauge validates the project
+/// (`publishDiagnostics`).
+const VALIDATED_AFTER: [&str; 5] = [
+    "initialized",
+    "textDocument/didOpen",
+    "textDocument/didChange",
+    "textDocument/didClose",
+    "workspace/didChangeWatchedFiles",
+];
+
+/// How Gauge logs a validation that ended without publishing anything.
+const UNPUBLISHED: &str = "Unable to publish diagnostics, error";
 
 /// The start of the ids of the requests the helper sends the editor.
 const EDITOR_ASKED_ID: &str = "gauge-kotlin-helper:editor:";
@@ -61,6 +80,17 @@ pub struct Session {
     /// The concept files the daemon has listed or validated
     /// ([`Session::concept_files`]).
     concept_files: BTreeSet<PathBuf>,
+    /// The validations the running daemon owes ([`Session::validating`]).
+    validations: u8,
+    /// When the daemon was last sent a notice it validates after, or last
+    /// ended a validation.
+    validated_at: Option<Instant>,
+    /// The documents whose diagnostics the daemon has published since its
+    /// last validation began publishing.
+    published: HashSet<String>,
+    /// Files reported deleted, whose diagnostics Gauge clears at once,
+    /// outside any validation, when they are a specification or a concept.
+    deleted: HashSet<String>,
     /// The editor asked the daemon to shut down or to exit.
     pub closing: bool,
     /// The running daemon has answered `initialize`.
@@ -225,7 +255,69 @@ impl Session {
             }
             _ => {}
         }
+        self.notice_sent(&message);
         for_daemon
+    }
+
+    /// Whether `message`, on its way to the daemon, is a notice after which
+    /// Gauge validates the project.
+    pub fn validated_after(message: &Value) -> bool {
+        message.get("id").is_none()
+            && message["method"]
+                .as_str()
+                .is_some_and(|method| VALIDATED_AFTER.contains(&method))
+    }
+
+    /// Takes note of a message sent to the daemon, the editor's or the
+    /// helper's own: after a notice Gauge validates the project. It does
+    /// so one validation at a time, and has at most one more wait, which
+    /// takes in the notices that come meanwhile; so it owes at most two.
+    pub fn notice_sent(&mut self, message: &Value) {
+        if !Session::validated_after(message) {
+            return;
+        }
+        self.validations = (self.validations + 1).min(2);
+        self.validated_at = Some(Instant::now());
+        if message["method"] == "workspace/didChangeWatchedFiles" {
+            for change in message["params"]["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if change["type"] == 3
+                    && let Some(uri) = change["uri"].as_str()
+                {
+                    self.deleted.insert(uri.to_string());
+                }
+            }
+        }
+    }
+
+    /// Since when the daemon may still be validating the project, walking
+    /// it for its concept files as a rename does, on a goroutine of its own
+    /// ([`crate::lsp`]); `None` when it owes no validation. A validation
+    /// publishes the diagnostics of every specification and concept file
+    /// at its end, each once, and validations never overlap: so a document
+    /// published again begins the next validation's diagnostics, and when
+    /// the last one owed begins, the daemon walks no more. One that fails
+    /// publishes nothing and logs why. The single publish Gauge answers a
+    /// deleted file with is no validation's.
+    pub fn validating(&self) -> Option<Instant> {
+        (self.validations > 0).then_some(self.validated_at?)
+    }
+
+    /// Takes note of a validation's end, as the daemon's diagnostics or log
+    /// tell it.
+    fn validated(&mut self) {
+        self.validations = self.validations.saturating_sub(1);
+        self.validated_at = Some(Instant::now());
+    }
+
+    /// Whether a rename of the editor's is in flight.
+    pub fn renaming(&self) -> bool {
+        self.pending
+            .values()
+            .any(|request| request.method == RENAME)
     }
 
     /// Takes note of a message from the daemon on its way to the editor, and
@@ -236,6 +328,22 @@ impl Session {
         if let Some(method) = message.get("method") {
             if method == "window/logMessage" && message["params"]["type"] == 1 {
                 self.last_logged_error = message["params"]["message"].as_str().map(str::to_string);
+                if message["params"]["message"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(UNPUBLISHED))
+                {
+                    self.validated();
+                }
+            }
+            if method == "textDocument/publishDiagnostics"
+                && let Some(uri) = message["params"]["uri"].as_str()
+                && !self.deleted.remove(uri)
+            {
+                if self.published.is_empty() || self.published.contains(uri) {
+                    self.published.clear();
+                    self.validated();
+                }
+                self.published.insert(uri.to_string());
             }
             if method == "textDocument/publishDiagnostics"
                 && let Some(uri) = message["params"]["uri"].as_str()
@@ -403,6 +511,10 @@ impl Session {
         self.ready = false;
         self.asked.clear();
         self.failed.clear();
+        self.validations = 0;
+        self.validated_at = None;
+        self.published.clear();
+        self.deleted.clear();
         let mut unanswered: Vec<Request> = self.pending.drain().map(|(_, r)| r).collect();
         unanswered.sort_by_key(|request| request.sent);
         unanswered
@@ -866,5 +978,93 @@ mod tests {
         session.daemon_stopped();
         fs::remove_file(&published).unwrap();
         assert_eq!(session.concept_files(), [listed.display().to_string()]);
+    }
+
+    #[test]
+    fn the_daemon_validates_after_each_notice_and_owes_at_most_two_validations() {
+        let mut session = Session::default();
+        let notice = |method: &str| json!({"jsonrpc": "2.0", "method": method, "params": {}});
+        let publish = |session: &mut Session, uri: &str| {
+            let notice = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                                "params": {"uri": uri, "diagnostics": []}});
+            session.note_from_daemon(notice.to_string().as_bytes());
+        };
+        assert_eq!(session.validating(), None);
+        // A request, a save and a notice the daemon does not validate after.
+        for message in [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/didChange"}),
+            notice("textDocument/didSave"),
+            notice("$/cancelRequest"),
+        ] {
+            session.notice_sent(&message);
+        }
+        assert_eq!(session.validating(), None);
+
+        // One validation runs, one waits; more notices join the one waiting.
+        session.notice_sent(&notice("initialized"));
+        session.notice_sent(&notice("textDocument/didChange"));
+        session.notice_sent(&notice("workspace/didChangeWatchedFiles"));
+        assert!(session.validating().is_some());
+        // The first's diagnostics begin, each document once: one is owed.
+        publish(&mut session, "file:///p/a.spec");
+        publish(&mut session, "file:///p/b.cpt");
+        assert!(session.validating().is_some());
+        // A document published again begins the second's: none is owed.
+        publish(&mut session, "file:///p/b.cpt");
+        assert_eq!(session.validating(), None);
+        publish(&mut session, "file:///p/a.spec");
+        assert_eq!(session.validating(), None);
+
+        // A deleted specification's diagnostics, cleared at once, are no
+        // validation's; the validation after its notice is.
+        session.notice_sent(
+            &json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+            "params": {"changes": [{"uri": "file:///p/a.spec", "type": 3}]}}),
+        );
+        publish(&mut session, "file:///p/a.spec");
+        assert!(session.validating().is_some());
+        publish(&mut session, "file:///p/b.cpt");
+        assert_eq!(session.validating(), None);
+
+        // A validation that fails publishes nothing and says so.
+        session.notice_sent(&notice("textDocument/didOpen"));
+        let failed = json!({"jsonrpc": "2.0", "method": "window/logMessage", "params": {"type": 1,
+            "message": "Unable to publish diagnostics, error : unable to read file"}});
+        session.note_from_daemon(failed.to_string().as_bytes());
+        assert_eq!(session.validating(), None);
+
+        // The editor's notices count as they are noted on their way.
+        session.note_from_editor(notice("textDocument/didClose").to_string().as_bytes());
+        assert!(session.validating().is_some());
+        // A daemon that stops owes nothing, and its successor's first
+        // diagnostics end a validation.
+        session.daemon_stopped();
+        assert_eq!(session.validating(), None);
+        session.notice_sent(&notice("initialized"));
+        publish(&mut session, "file:///p/a.spec");
+        assert_eq!(session.validating(), None);
+    }
+
+    #[test]
+    fn a_rename_of_the_editor_s_is_in_flight_until_it_is_answered() {
+        let mut session = Session::default();
+        initialized(&mut session);
+        assert!(!session.renaming());
+        send(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 7, "method": "textDocument/rename", "params": {}}),
+        );
+        assert!(session.renaming());
+        answer(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"changes": {}}}),
+        );
+        assert!(!session.renaming());
+        send(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": 8, "method": "textDocument/rename", "params": {}}),
+        );
+        session.daemon_stopped();
+        assert!(!session.renaming());
     }
 }

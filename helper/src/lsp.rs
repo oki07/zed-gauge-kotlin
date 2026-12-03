@@ -36,6 +36,13 @@
 //! daemon's diagnostics ([`Session::concept_files`]): two requests that
 //! have Gauge list them at once can stop it.
 //!
+//! A rename walks the project for its concept files too, as each of the
+//! daemon's validations does, and Gauge validates on its own after each
+//! notice of a document. So a rename waits until the daemon has finished
+//! validating ([`Session::validating`]), and a notice, the editor's or the
+//! helper's own, waits while a rename is in flight; each held message holds
+//! the editor's next ones behind it.
+//!
 //! When the daemon stops without the editor having asked it to, the helper
 //! answers the requests it left unanswered with an error, starts it again
 //! and brings it to where the editor left the one before (see [`Session`]),
@@ -63,7 +70,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, ExitCode, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -131,6 +138,13 @@ const LOGGED_BYTES: usize = 500;
 /// open a file, or to edit one.
 const EDITOR_ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
+/// How long after its last notice, or the end of its last validation, the
+/// daemon is taken to have finished validating when its diagnostics have
+/// not said so ([`Session::validating`]): a validation that ends with no
+/// diagnostics to publish, or one more than Gauge was taken to owe. One
+/// takes some tens of milliseconds on the projects tried.
+const VALIDATION_LIMIT: Duration = Duration::from_secs(5);
+
 /// What the two directions share.
 struct Shared {
     /// The running daemon's input. Held while a message of the editor's is
@@ -140,6 +154,10 @@ struct Shared {
     to_daemon: Mutex<Option<ChildStdin>>,
     /// Held only briefly, never while a pipe is read or written.
     state: Mutex<State>,
+    /// Told, with `state`, when what a rename or a notice waits for may have
+    /// come: diagnostics of the daemon's, an answer to a rename, a daemon
+    /// stopped ([`hold_for_walks`]).
+    settled: Condvar,
     /// The project's folder, where the daemon runs.
     project: PathBuf,
     /// The Gauge executable the editor's settings name; `None`: `gauge` on
@@ -157,6 +175,17 @@ struct State {
     /// The notice that the library steps changed, held until the editor's
     /// `initialized` has reached the daemon ([`library_changed`]).
     library_notice: Option<Value>,
+    /// A rename of the editor's waits for the daemon to finish validating
+    /// ([`hold_for_walks`]).
+    rename_waiting: bool,
+}
+
+impl State {
+    /// Whether a rename of the editor's waits or is in flight: a notice
+    /// that has the daemon validate, and so walk the project, waits.
+    fn renaming(&self) -> bool {
+        self.rename_waiting || self.session.renaming()
+    }
 }
 
 /// What the helper waits for while it starts, and then the editor's
@@ -270,7 +299,9 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             daemon,
             waiting: None,
             library_notice: None,
+            rename_waiting: false,
         }),
+        settled: Condvar::new(),
         project: project.clone(),
         gauge: gauge.map(Path::to_path_buf),
     });
@@ -406,6 +437,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             }
             first = false;
             let answers = state.session.daemon_stopped();
+            shared.settled.notify_all();
             let (daemon, mut input, output) = match start(gauge, gauge_home, &log) {
                 Ok(started) => started,
                 Err(message) => {
@@ -489,6 +521,7 @@ fn wait_for_change<'a>(
             let mut state = lock(&shared.state);
             (state.session.daemon_stopped(), state.session.closing)
         };
+        shared.settled.notify_all();
         for answer in &answers {
             if let Err(error) = send(to_editor, answer, "helper -> zed", log) {
                 log.line(&format!("writing to the editor failed: {error}"));
@@ -665,11 +698,11 @@ fn show_as(to_editor: &mut impl Write, kind: u8, message: &str, log: &Log) {
 /// them when its runner starts. Until the editor's `initialized` has
 /// reached the daemon the notice is held and sent after it: Gauge walks the
 /// project for its concept files as it validates, and before then the
-/// helper may be asking it to list them ([`list_concept_files`]).
+/// helper may be asking it to list them ([`list_concept_files`]). It also
+/// waits while a rename waits or is in flight ([`send_notice`]).
 fn library_changed(shared: &Shared, file: &Path, log: &Log) {
     let changed = json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
                          "params": {"changes": [{"uri": uri_of(file), "type": 2}]}});
-    let mut to_daemon = lock(&shared.to_daemon);
     {
         let mut state = lock(&shared.state);
         if !state.session.ready {
@@ -680,10 +713,45 @@ fn library_changed(shared: &Shared, file: &Path, log: &Log) {
             return;
         }
     }
-    if let Some(daemon) = to_daemon.as_mut()
-        && let Err(error) = send(daemon, &changed, "helper -> gauge", log)
-    {
-        log.line(&format!("writing to the daemon failed: {error}"));
+    send_notice(shared, &changed, log);
+}
+
+/// Sends the daemon `notice`, one of the helper's own, once no rename of
+/// the editor's waits or is in flight: Gauge validates after a notice of a
+/// document, walking the project as the rename does.
+fn send_notice(shared: &Shared, notice: &Value, log: &Log) {
+    let started = Instant::now();
+    let mut waited = false;
+    loop {
+        let mut state = lock(&shared.state);
+        while state.renaming() {
+            waited = true;
+            state = shared
+                .settled
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(state);
+        let mut to_daemon = lock(&shared.to_daemon);
+        let mut state = lock(&shared.state);
+        if state.renaming() {
+            continue;
+        }
+        let Some(daemon) = to_daemon.as_mut() else {
+            return;
+        };
+        state.session.notice_sent(notice);
+        drop(state);
+        if waited {
+            log.line(&format!(
+                "a notice of the helper's was held {} ms, until Gauge answered a rename",
+                started.elapsed().as_millis()
+            ));
+        }
+        if let Err(error) = send(daemon, notice, "helper -> gauge", log) {
+            log.line(&format!("writing to the daemon failed: {error}"));
+        }
+        return;
     }
 }
 
@@ -730,7 +798,7 @@ fn from_editor_one(
     log: &Log,
 ) {
     let Ok(value) = serde_json::from_slice::<Value>(&message.body) else {
-        pass_to_daemon(shared, message, log);
+        pass_to_daemon(shared, message, Walks::Not, log);
         return;
     };
     if lock(&shared.state).session.editor_answered(&value) {
@@ -772,9 +840,17 @@ fn from_editor_one(
             log.line(&format!("zed -> helper {}", logged(&message.body)));
             run_command(shared, to_editor, value.clone(), log);
         }
+        None if value["method"] == "textDocument/rename" && value.get("id").is_some() => {
+            pass_to_daemon(shared, message, Walks::Rename, log);
+        }
         None => {
             list_concept_files(shared, &value, log);
-            pass_to_daemon(shared, message, log);
+            let walks = if Session::validated_after(&value) {
+                Walks::Notice
+            } else {
+                Walks::Not
+            };
+            pass_to_daemon(shared, message, walks, log);
         }
     }
     kotlin.note(&value, to_editor);
@@ -977,29 +1053,128 @@ impl references::Daemon for Asking<'_> {
 
     fn tell(&mut self, method: &str, params: Value) {
         let notice = json!({"jsonrpc": "2.0", "method": method, "params": params});
-        if let Some(daemon) = lock(&self.shared.to_daemon).as_mut()
-            && let Err(error) = send(daemon, &notice, "helper -> gauge", self.log)
-        {
-            self.log
-                .line(&format!("writing to the daemon failed: {error}"));
-        }
+        send_notice(self.shared, &notice, self.log);
     }
 }
 
+/// What one of the editor's messages is to the walks of the project that
+/// the daemon makes for its concept files ([`hold_for_walks`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Walks {
+    /// A rename, which walks the project.
+    Rename,
+    /// A notice of a document, after which the daemon validates, walking
+    /// the project.
+    Notice,
+    /// Neither.
+    Not,
+}
+
+/// Takes the daemon's input for one of the editor's messages once what it
+/// `walks` lets it go: a rename once the daemon has finished validating the
+/// project, or [`VALIDATION_LIMIT`] after the daemon last did something
+/// towards it; a notice once no rename is in flight. Waits with the input
+/// free, which a restart takes before it lets the waits go, and makes sure
+/// again with it held.
+fn hold_for_walks<'a>(
+    shared: &'a Shared,
+    walks: Walks,
+    log: &Log,
+) -> MutexGuard<'a, Option<ChildStdin>> {
+    let started = Instant::now();
+    // What the message waited for, when it did.
+    let mut waited = None;
+    if walks == Walks::Rename {
+        lock(&shared.state).rename_waiting = true;
+    }
+    loop {
+        let mut state = lock(&shared.state);
+        match walks {
+            Walks::Rename => {
+                while let Some(left) = validation_left(&state.session) {
+                    waited = Some("until Gauge finished validating the project");
+                    state = shared
+                        .settled
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                }
+            }
+            Walks::Notice => {
+                while state.session.renaming() {
+                    waited = Some("until Gauge answered the rename");
+                    state = shared
+                        .settled
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+            Walks::Not => {}
+        }
+        drop(state);
+        let to_daemon = lock(&shared.to_daemon);
+        let state = lock(&shared.state);
+        let wait = match walks {
+            Walks::Rename => validation_left(&state.session).is_some(),
+            Walks::Notice => state.session.renaming(),
+            Walks::Not => false,
+        };
+        if wait {
+            continue;
+        }
+        if let Some(until) = waited {
+            let what = if walks == Walks::Rename {
+                "the editor's rename"
+            } else {
+                "the editor's notice"
+            };
+            let until = if walks == Walks::Rename && state.session.validating().is_some() {
+                format!(
+                    "until Gauge had not said it finished validating the project for {} s",
+                    VALIDATION_LIMIT.as_secs()
+                )
+            } else {
+                until.to_string()
+            };
+            log.line(&format!(
+                "held {what} {} ms, {until}",
+                started.elapsed().as_millis()
+            ));
+        }
+        return to_daemon;
+    }
+}
+
+/// How much longer a rename waits for the daemon to finish validating the
+/// project ([`VALIDATION_LIMIT`]); `None` when it waits no more.
+fn validation_left(session: &Session) -> Option<Duration> {
+    let since = session.validating()?;
+    VALIDATION_LIMIT
+        .checked_sub(since.elapsed())
+        .filter(|left| !left.is_zero())
+}
+
 /// Passes one of the editor's messages to the daemon, and notes what it
-/// changes for a daemon started again.
-fn pass_to_daemon(shared: &Shared, message: &Message, log: &Log) {
+/// changes for a daemon started again. One that `walks` waits as
+/// [`hold_for_walks`] says.
+fn pass_to_daemon(shared: &Shared, message: &Message, walks: Walks, log: &Log) {
     log.line(&format!("zed -> gauge {}", logged(&message.body)));
-    let mut to_daemon = lock(&shared.to_daemon);
+    let mut to_daemon = hold_for_walks(shared, walks, log);
     let (for_daemon, held, library_notice) = {
         let mut state = lock(&shared.state);
         let changes = state.session.document_changes;
         let for_daemon = state.session.note_from_editor(&message.body);
+        if walks == Walks::Rename {
+            state.rename_waiting = false;
+        }
         let library_notice = if state.session.initialized() {
             state.library_notice.take()
         } else {
             None
         };
+        if let Some(notice) = &library_notice {
+            state.session.notice_sent(notice);
+        }
         let held = if state.session.document_changes == changes {
             None
         } else {
@@ -1110,6 +1285,8 @@ fn pass_on(
         return Ok(());
     }
     let answered = lock(&shared.state).session.note_from_daemon(&message.body);
+    // It may end a validation, or answer a rename.
+    shared.settled.notify_all();
     if let Some(request) = &answered
         && let Some(asked) = &request.completion
         && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
@@ -1305,6 +1482,7 @@ fn bring_up(
         pass_on(&message, to_editor, shared, log)?;
     }
     for message in &rest {
+        lock(&shared.state).session.notice_sent(message);
         send(to_daemon, message, "helper -> gauge", log)?;
     }
     Ok(true)
