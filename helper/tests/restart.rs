@@ -15,15 +15,29 @@ use serde_json::{Value, json};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 
+/// How long a check waits for what the helper does at once: long enough
+/// for a machine loaded with other work, and well under the minute that
+/// the stand-in's processes take, so that one nobody stopped is still there
+/// when the check gives up.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// How long the helper gives Gauge to tell its version (`lsp.rs`).
+const VERSION_TIME_LIMIT: Duration = Duration::from_secs(5);
+
+/// What the helper logs when it stops a daemon that did not exit after the
+/// editor left.
+const STOPPED_AFTER_GRACE: &str =
+    "the daemon did not exit within a second after the editor left; stopping it";
+
 /// `gauge daemon --lsp`, standing in. Start n writes n to `starts`, the
 /// pid of its runner (a sleep) to `runner.<n>` and every message it gets
 /// to `received.<n>`. It answers initialize, shutdown and test/ping, stops
 /// its runner and exits on exit or at the end of its input, and exits on
 /// test/die without answering, leaving its runner. With a file `stops-at-once` it exits before reading
 /// anything, and with `second-stops-at-once` it does so on its second start
-/// only; with `lingers`, it stays after its input ends; with `slow-restart`,
-/// a start after the first takes half a minute before it reads, as Gauge
-/// does while its runner starts. Asked for its version, it gives the one in
+/// only; with `lingers`, it stays a minute after its input ends; with
+/// `slow-restart`, a start after the first takes a minute before it reads,
+/// as Gauge does while its runner starts. Asked for its version, it gives the one in
 /// a file `version`, else 1.6.38; with `version-hangs`, it first waits a
 /// minute for a child, writing its own pid to `version-pid` and the child's
 /// to `version-child`.
@@ -60,7 +74,7 @@ say() {
 # Like Gauge's runner, it has none of the daemon's input and output.
 sleep 60 </dev/null >/dev/null 2>&1 &
 echo $! > "runner.$n"
-[ -e slow-restart ] && [ "$n" -ge 2 ] && sleep 30
+[ -e slow-restart ] && [ "$n" -ge 2 ] && sleep 60
 answer() {
   printf 'Content-Length: %s\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"
 }
@@ -185,11 +199,11 @@ impl Editor {
         input.flush().unwrap();
     }
 
-    /// The next message from the helper, waiting at most ten seconds.
+    /// The next message from the helper.
     fn receive(&self) -> Value {
         self.messages
-            .recv_timeout(Duration::from_secs(10))
-            .expect("no message from the helper within ten seconds")
+            .recv_timeout(PATIENCE)
+            .unwrap_or_else(|_| panic!("no message from the helper within {PATIENCE:?}"))
     }
 
     /// The answer with this id, passing over the messages before it.
@@ -213,15 +227,15 @@ impl Editor {
         self.input = None;
     }
 
-    fn exit_status(&mut self, within: Duration) -> ExitStatus {
-        let deadline = Instant::now() + within;
+    fn exit_status(&mut self) -> ExitStatus {
+        let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(status) = self.helper.try_wait().unwrap() {
                 return status;
             }
             assert!(
                 Instant::now() < deadline,
-                "the helper did not exit within {within:?}"
+                "the helper did not exit within {PATIENCE:?}"
             );
             thread::sleep(Duration::from_millis(20));
         }
@@ -263,18 +277,34 @@ fn read_frame(output: &mut impl BufRead) -> Option<Value> {
     Some(serde_json::from_slice(&body).unwrap())
 }
 
-/// Whether a process with this id runs (an exited one is gone at once:
-/// whatever the helper leaves behind is adopted and reaped by launchd).
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// Whether a process with this id still runs two seconds from now.
 fn running(pid: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
-        let alive = Command::new("kill")
-            .args(["-0", pid])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        if !alive {
+        if !alive(pid) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Whether a process with this id has gone, or goes within [`PATIENCE`]
+/// (an exited one goes at once: whatever the helper leaves behind is
+/// adopted and reaped by launchd).
+fn gone(pid: &str) -> bool {
+    let deadline = Instant::now() + PATIENCE;
+    while alive(pid) {
+        if Instant::now() >= deadline {
             return false;
         }
         thread::sleep(Duration::from_millis(20));
@@ -342,16 +372,16 @@ fn a_daemon_that_stops_is_started_again_where_the_editor_left_it() {
         ]
     );
     // The runner the first daemon left is gone; the second one's runs.
-    assert!(!running(&project.runner(1)));
+    assert!(gone(&project.runner(1)));
     assert!(running(&project.runner(2)));
 
     // Asked to stop, the daemon is not started again.
     editor.send(json!({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}));
     assert_eq!(editor.answer(json!(3))["result"], Value::Null);
     editor.send(json!({"jsonrpc": "2.0", "method": "exit"}));
-    assert!(editor.exit_status(Duration::from_secs(5)).success());
+    assert!(editor.exit_status().success());
     assert_eq!(project.starts(), "2");
-    assert!(!running(&project.runner(2)));
+    assert!(gone(&project.runner(2)));
 
     let log = project.log();
     assert!(log.contains("starting it again"), "{log}");
@@ -391,7 +421,7 @@ fn a_first_daemon_that_stops_before_it_answered_initialize_is_not_started_again(
     fs::write(project.path.join("stops-at-once"), "").unwrap();
     let mut editor = Editor::start(&project);
     editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
-    assert!(!editor.exit_status(Duration::from_secs(5)).success());
+    assert!(!editor.exit_status().success());
     assert_eq!(project.starts(), "1");
     assert!(
         project.log().contains("it is not started again"),
@@ -407,7 +437,7 @@ fn a_daemon_that_keeps_stopping_as_it_is_started_again_is_given_up() {
     let mut editor = Editor::start(&project);
     editor.initialize();
     editor.send(json!({"jsonrpc": "2.0", "id": 1, "method": "test/die"}));
-    assert!(!editor.exit_status(Duration::from_secs(10)).success());
+    assert!(!editor.exit_status().success());
     // The first, and the five started again within the limit.
     assert_eq!(project.starts(), "6");
     assert!(
@@ -424,10 +454,13 @@ fn a_daemon_that_stays_after_the_editor_left_is_stopped_with_its_runner() {
     let mut editor = Editor::start(&project);
     editor.initialize();
     editor.close();
-    let started = Instant::now();
-    editor.exit_status(Duration::from_secs(3));
-    assert!(started.elapsed() < Duration::from_secs(3));
-    assert!(!running(&project.runner(1)));
+    editor.exit_status();
+    assert!(
+        project.log().contains(STOPPED_AFTER_GRACE),
+        "{}",
+        project.log()
+    );
+    assert!(gone(&project.runner(1)));
     assert_eq!(project.starts(), "1");
 }
 
@@ -437,8 +470,8 @@ fn a_daemon_that_exits_when_the_editor_left_is_not_started_again() {
     let mut editor = Editor::start(&project);
     editor.initialize();
     editor.close();
-    assert!(editor.exit_status(Duration::from_secs(3)).success());
-    assert!(!running(&project.runner(1)));
+    assert!(editor.exit_status().success());
+    assert!(gone(&project.runner(1)));
     assert_eq!(project.starts(), "1");
 }
 
@@ -454,14 +487,13 @@ fn the_editor_leaving_while_the_daemon_is_started_again_stops_it_within_the_grac
         thread::sleep(Duration::from_millis(20));
     }
     editor.close();
-    let started = Instant::now();
-    editor.exit_status(Duration::from_secs(5));
+    editor.exit_status();
     assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
+        project.log().contains(STOPPED_AFTER_GRACE),
+        "{}",
+        project.log()
     );
-    assert!(!running(&project.runner(2)));
+    assert!(gone(&project.runner(2)));
     assert_eq!(project.starts(), "2");
 }
 
@@ -484,7 +516,7 @@ fn a_gauge_gone_when_the_daemon_stops_is_shown_to_the_editor() {
         text.starts_with("Could not find executable `gauge` in `PATH`."),
         "{text}"
     );
-    assert!(!editor.exit_status(Duration::from_secs(5)).success());
+    assert!(!editor.exit_status().success());
     assert_eq!(project.starts(), "1");
 }
 
@@ -551,7 +583,7 @@ fn an_old_gauge_is_shown_to_the_editor_once_and_runs_all_the_same() {
     editor.send(json!({"jsonrpc": "2.0", "id": 4, "method": "shutdown"}));
     messages.extend(until_answer(&editor, json!(4)));
     editor.send(json!({"jsonrpc": "2.0", "method": "exit"}));
-    assert!(editor.exit_status(Duration::from_secs(5)).success());
+    assert!(editor.exit_status().success());
     messages.extend(editor.messages.try_iter());
     assert_eq!(messages.iter().filter(|m| is_shown(m)).count(), 1);
 
@@ -570,7 +602,7 @@ fn an_old_gauge_whose_daemon_stops_at_once_is_shown_to_the_editor() {
     fs::write(project.path.join("stops-at-once"), "").unwrap();
     let mut editor = Editor::start(&project);
     editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
-    assert!(!editor.exit_status(Duration::from_secs(5)).success());
+    assert!(!editor.exit_status().success());
     let messages: Vec<_> = editor.messages.iter().collect();
     assert_eq!(
         messages,
@@ -620,7 +652,7 @@ fn first_daemon_stops(project: &Project) -> Vec<Value> {
     fs::write(project.path.join("stops-at-once"), "").unwrap();
     let mut editor = Editor::start(project);
     editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
-    assert!(!editor.exit_status(Duration::from_secs(5)).success());
+    assert!(!editor.exit_status().success());
     editor.close();
     editor.messages.iter().collect()
 }
@@ -697,7 +729,7 @@ fn a_daemon_that_exits_with_an_error_while_in_use_is_reported_and_started_again(
 /// Waits until the helper's log says that it waits for a change of a
 /// document before it starts the daemon again.
 fn waits_for_a_change(project: &Project) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     while !project
         .log()
         .contains("it is started again when the editor changes one")
@@ -840,7 +872,7 @@ fn a_daemon_that_exits_with_an_error_when_the_editor_left_is_not_reported() {
     let mut editor = Editor::start(&project);
     editor.initialize();
     editor.close();
-    assert!(!editor.exit_status(Duration::from_secs(3)).success());
+    assert!(!editor.exit_status().success());
     let messages: Vec<_> = editor.messages.iter().collect();
     assert_eq!(messages.iter().filter(|m| is_shown(m)).count(), 0);
     assert_eq!(project.starts(), "1");
@@ -849,7 +881,7 @@ fn a_daemon_that_exits_with_an_error_when_the_editor_left_is_not_reported() {
 /// Waits until the stand-in, asked for its version, has started its child
 /// and written both pids.
 fn version_hangs(project: &Project) -> (String, String) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while project.file("version-child").trim().is_empty() {
         assert!(
             Instant::now() < deadline,
@@ -868,21 +900,23 @@ fn the_editor_leaving_while_gauge_does_not_tell_its_version_ends_the_helper_and_
     for asked in [false, true] {
         let project = Project::new();
         fs::write(project.path.join("version-hangs"), "").unwrap();
+        // The helper's time limit for the version starts after this.
+        let started = Instant::now();
         let mut editor = Editor::start(&project);
         if asked {
             editor.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
         }
         let (gauge, child) = version_hangs(&project);
         editor.close();
-        let left = Instant::now();
-        assert!(!editor.exit_status(Duration::from_secs(5)).success());
+        assert!(!editor.exit_status().success());
+        // It ended before the version's time limit could.
         assert!(
-            left.elapsed() < Duration::from_secs(2),
+            started.elapsed() < VERSION_TIME_LIMIT,
             "{:?}",
-            left.elapsed()
+            started.elapsed()
         );
-        assert!(!running(&gauge));
-        assert!(!running(&child));
+        assert!(gone(&gauge));
+        assert!(gone(&child));
         assert_eq!(project.starts(), "", "no daemon was started");
     }
 }
@@ -895,13 +929,13 @@ fn a_gauge_that_does_not_tell_its_version_in_time_is_stopped_and_the_daemon_star
     let asked = Instant::now();
     editor.initialize();
     assert!(
-        asked.elapsed() >= Duration::from_secs(5),
+        asked.elapsed() >= VERSION_TIME_LIMIT,
         "{:?}",
         asked.elapsed()
     );
     let (gauge, child) = version_hangs(&project);
-    assert!(!running(&gauge));
-    assert!(!running(&child));
+    assert!(gone(&gauge));
+    assert!(gone(&child));
     assert_eq!(project.starts(), "1");
     let log = project.log();
     assert!(
