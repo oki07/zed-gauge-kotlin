@@ -194,10 +194,13 @@ file to have its new steps found, and to have the list show them where
 they now are.
 
 The same works from a Kotlin step function: put the caret on the
-function's name, or on its `@Step` annotation, and choose Find All
-References. Zed lists the uses of each of the function's texts, in the
-specifications and concepts, together with what Zed's Kotlin extension
-finds, such as the function's declaration and its calls from Kotlin. On
+function's name and choose Find All References. Zed lists the uses of
+each of the function's texts, in the specifications and concepts,
+together with what Zed's Kotlin extension finds, such as the function's
+declaration and its calls from Kotlin. On the function's `@Step`
+annotation, the Kotlin extension also lists every `@Step` of the
+project, and the declaration of `Step` in Gauge's Java library, which
+Zed fails to open. On
 a parameter, a type or a line of the function's body, only the Kotlin
 extension answers. Zed asks the helper about Kotlin files only when its
 Kotlin extension is installed; without it, specifications and concepts
@@ -222,7 +225,10 @@ While a specification holds an error that Gauge finds when it reads the
 file, such as a step with no text, a scenario with no step yet or an
 error in a table's header, Gauge does not look up the implementations of
 its steps: its undefined steps, and those of the concepts that only it
-uses, lose their underline until the error is fixed. A step with no text,
+uses, lose their underline until the error is fixed. So while you write,
+the file's undefined steps lose their underline each time Enter starts a
+step, or a new scenario heading has no step yet, and get it back once
+the new step's text is typed. A step with no text,
 such as the `* ` that Enter starts after a step, is underlined with
 Gauge's error "Step should not be blank"; Enter on a bare `* ` removes
 it. A save, which a run does first, takes the blank after the `*` away
@@ -256,7 +262,10 @@ these come from Zed's Kotlin extension alone.
 Completion in a step lists the steps and concepts of the project: Kotlin
 steps with each of their aliases, steps of libraries
 ([below](#steps-from-libraries)) and the steps the specifications use,
-each marked Step or Concept. Each parameter is shown in angle brackets
+each marked Step or Concept. Gauge takes the steps the specifications
+use from the saved files: a step with no function yet that you have just
+written, in this file or another, is listed once that file is saved.
+Each parameter is shown in angle brackets
 by the value a specification gives it, such as `<aeiou>` for `"aeiou"`,
 or by its name in the `@Step` text when no specification uses the step.
 The list opens as you type the words of a step, and holds the steps whose
@@ -471,7 +480,9 @@ it has no implementation:
   name. The file is `StepImplementation.kt`, or `StepImplementation1.kt`
   and so on when that name is taken, in the folder that holds most of the
   project's step functions and in their package, or in `src/test/kotlin`
-  when the project has none yet. It is saved at once.
+  when the project has none yet, and the class is named as the file. It
+  is saved at once. No name is asked for: rename the class and the file
+  afterwards to give them another.
 
 For `* Pay "5" coins to "Ann" now` the function is:
 
@@ -587,6 +598,11 @@ action is refused with a message while Zed holds either of them with
 unsaved changes: save it first. Other files may have unsaved changes;
 Gauge neither reads nor changes them.
 
+Gauge writes the specification back with LF line ends, also one that had
+CRLF. Each extraction adds to `logs/api.log` in the project, the log of
+the Gauge process that extracts, next to the `lsp.log` of Gauge's
+language server.
+
 ## Changing a parameter
 
 With the caret inside a parameter of a step in a specification or a
@@ -603,11 +619,12 @@ into the other kind:
 The caret may be anywhere from right before the opening quote or `<` to
 right after the closing one, and a selection may be used if it lies
 within them. Only the quotes or the angle brackets are replaced: the
-text between them stays as you wrote it, and the caret stays where it
-was; the text is not selected afterwards. The change is unsaved like any
-edit. Nothing is offered for a parameter whose closing quote or `>` is
-missing, or for one in a table, a comment, or a specification or
-scenario heading.
+text between them stays as you wrote it, and so does the caret, except
+when it stood right before a quote or an angle bracket: Zed then puts it
+after the new one, a column further on. The text is not selected
+afterwards. The change is unsaved like any edit. Nothing is offered for
+a parameter whose closing quote or `>` is missing, or for one in a
+table, a comment, or a specification or scenario heading.
 
 ## Renaming a step
 
@@ -615,9 +632,10 @@ With the caret on a step in a specification or a concept file, `editor:
 rename` (F2) opens the whole step for editing, as it is written, below
 its line. Change it and press Enter. Gauge renames the step everywhere:
 every use in the project's specifications and concepts, whatever its
-values, and the `@Step` text of the Kotlin function that implements it.
-Zed then shows the changed lines of every file in one tab, `Rename: ...`.
-The files are changed but not saved: `workspace: save all` (cmd-alt-s)
+values, and the `@Step` text of the Kotlin function that implements it,
+or the heading of the concept it uses (below). Zed then shows the
+changed lines of every file in one tab, `Rename: ...`. The files are
+changed but not saved: `workspace: save all` (cmd-alt-s)
 saves them.
 
 The values in the new text say where each parameter goes: Gauge matches
@@ -625,8 +643,10 @@ each value to the old step's by its text. Renaming
 `* The word "gauge" has "3" vowels.` to
 `"3" vowels are in the word "gauge".` swaps the two parameters: every use
 keeps its own values in the new order (`* <count> vowels are in the word
-<word>.` in a concept), and the function gets the text `<count> vowels
-are in the word <word>.` and its two parameters swapped. A value the old
+<word>.` in a concept), and the function gets its two parameters swapped
+and the new text, with its own names for the parameters:
+`@Step("The word <word> has <expectedCount> vowels.")` becomes
+`@Step("<expectedCount> vowels are in the word <word>.")`. A value the old
 step did not have
 adds a parameter: every use gets the value as you wrote it, and the
 function gets `argName: Any`, named after the value. A value left out
@@ -656,8 +676,10 @@ on a step opens no field and a message names the files to save first:
 Gauge reads every file it changes from disk. A rename leaves the files
 it changed unsaved, so save them before the next one.
 
-F2 on a concept's heading, or on anything that is not a step, does
-nothing: Gauge renames steps only. In Kotlin files F2 is Zed's Kotlin
+F2 on a step that uses a concept renames the concept: Gauge changes its
+heading and every use of it, in specifications and in other concepts,
+and no Kotlin file. F2 on the concept's heading itself, or on anything
+that is not a step, does nothing. In Kotlin files F2 is Zed's Kotlin
 rename, if the Kotlin extension is installed.
 
 The function is found in the Kotlin file as Zed has it, unsaved changes
