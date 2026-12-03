@@ -455,17 +455,25 @@ With `"show_diagnostics": "errors"`, a tab is marked only for errors.
 
 ## Changing a parameter
 
-With the caret inside a parameter in quotes, in a step or a concept
-heading of a specification or a concept file, `editor: toggle code
-actions` (cmd-.) offers **Convert to Dynamic Parameter**, which turns
-`"gauge"` into `<gauge>`. The caret may be anywhere from right before
-the opening quote to right after the closing one, and a selection may be
-used if it lies within them. Only the quotes are replaced: the text
-between them stays as you wrote it, and the caret stays where it was;
-the text is not selected afterwards. The change is unsaved like any
-edit. Nothing is offered for a parameter whose closing quote is missing,
-or for quotes in a table, a comment, or a specification or scenario
-heading.
+With the caret inside a parameter of a step in a specification or a
+concept file, `editor: toggle code actions` (cmd-.) offers to turn it
+into the other kind:
+
+- **Convert to Dynamic Parameter** turns `"gauge"` into `<gauge>`. It is
+  offered in a concept heading too, where Gauge allows only `<...>`.
+- **Convert to Static Parameter** turns `<word>` into `"word"`. It is not
+  offered in a concept heading, where `<word>` names one of the
+  concept's parameters. A special parameter such as `<file:notes.txt>`
+  becomes the plain text `"file:notes.txt"`.
+
+The caret may be anywhere from right before the opening quote or `<` to
+right after the closing one, and a selection may be used if it lies
+within them. Only the quotes or the angle brackets are replaced: the
+text between them stays as you wrote it, and the caret stays where it
+was; the text is not selected afterwards. The change is unsaved like any
+edit. Nothing is offered for a parameter whose closing quote or `>` is
+missing, or for one in a table, a comment, or a specification or
+scenario heading.
 
 ## Formatting
 
