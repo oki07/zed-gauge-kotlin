@@ -216,7 +216,9 @@ impl Editor {
         // References too: Zed takes no registration for them later.
         assert_eq!(
             answer["result"]["capabilities"],
-            json!({"textDocumentSync": 1, "referencesProvider": true})
+            json!({"textDocumentSync": 1, "referencesProvider": true,
+                   "executeCommandProvider":
+                       {"commands": ["gauge-kotlin.createStepImplementation"]}})
         );
         self.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
         let watcher = self.registration("workspace/didChangeWatchedFiles");

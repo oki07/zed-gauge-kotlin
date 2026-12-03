@@ -106,8 +106,9 @@ pub struct Index {
     /// editor names through a link, or not through one.
     resolved_root: Option<PathBuf>,
     files: BTreeMap<PathBuf, Facts>,
-    /// The sources read from the editor's text: those it has open.
-    edited: BTreeSet<PathBuf>,
+    /// The sources read from the editor's text, those it has open, with
+    /// that text.
+    edited: BTreeMap<PathBuf, String>,
     steps: Option<Steps>,
 }
 
@@ -118,7 +119,7 @@ impl Index {
             root: root.to_path_buf(),
             resolved_root: fs::canonicalize(root).ok(),
             files: BTreeMap::new(),
-            edited: BTreeSet::new(),
+            edited: BTreeMap::new(),
             steps: None,
         };
         let mut sources = Vec::new();
@@ -169,7 +170,7 @@ impl Index {
     pub fn read(&mut self, path: &Path, text: &str) {
         if let Some(path) = self.own(path) {
             self.files.insert(path.clone(), Facts::of(text));
-            self.edited.insert(path);
+            self.edited.insert(path, text.to_string());
             self.steps = None;
         }
     }
@@ -187,7 +188,7 @@ impl Index {
     pub fn changed_on_disk(&mut self, path: &Path) {
         if self
             .own(path)
-            .is_some_and(|own| !self.edited.contains(&own))
+            .is_some_and(|own| !self.edited.contains_key(&own))
         {
             self.load(path);
         }
@@ -250,6 +251,60 @@ impl Index {
 
     pub fn files(&self) -> impl Iterator<Item = &Path> {
         self.files.keys().map(PathBuf::as_path)
+    }
+
+    /// The text of the source at `path`, as the index names it: the
+    /// editor's while it has the source open, else the file's.
+    pub fn text(&self, path: &Path) -> Option<String> {
+        let path = self.own(path)?;
+        match self.edited.get(&path) {
+            Some(text) => Some(text.clone()),
+            None => fs::read_to_string(&path).ok(),
+        }
+    }
+
+    /// The sources that implement at least one step, as the index names
+    /// them.
+    pub fn step_files(&mut self) -> BTreeSet<PathBuf> {
+        self.steps()
+            .entries
+            .iter()
+            .map(|entry| entry.file.clone())
+            .collect()
+    }
+
+    /// The package of the source at `path`, its names in order; empty for
+    /// the default package.
+    pub fn package(&self, path: &Path) -> Vec<String> {
+        self.own(path)
+            .and_then(|path| self.files.get(&path))
+            .map(|facts| facts.package.clone())
+            .unwrap_or_default()
+    }
+
+    /// The name the source at `path` gives Gauge's `@Step` annotation: the
+    /// one an import gives it, else its full name.
+    pub fn step_annotation(&self, path: &Path) -> String {
+        let facts = self.own(path).and_then(|path| self.files.get(&path));
+        let imports = facts.map_or(&[][..], |facts| &facts.imports[..]);
+        if let Some(name) = imports
+            .iter()
+            .find(|import| !import.all && import.path == STEP)
+            .and_then(|import| import.name.clone())
+        {
+            return name;
+        }
+        let taken = imports
+            .iter()
+            .any(|import| !import.all && import.name.as_deref() == Some("Step"));
+        let all = imports
+            .iter()
+            .any(|import| import.all && import.path == STEP[..3]);
+        if all && !taken {
+            "Step".to_string()
+        } else {
+            STEP.join(".")
+        }
     }
 
     /// Whether one of the sources is the file `file_name` of the package

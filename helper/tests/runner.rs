@@ -18,7 +18,7 @@ use gauge_messages::runner_client::RunnerClient;
 use gauge_messages::step_validate_response::ErrorType;
 use gauge_messages::{
     CacheFileRequest, Empty, KillProcessRequest, ProtoStepValue, StepNameRequest, StepNamesRequest,
-    StepPositionsRequest, StepValidateRequest,
+    StepPositionsRequest, StepValidateRequest, StubImplementationCodeRequest,
 };
 use tonic::transport::Channel;
 
@@ -220,6 +220,134 @@ async fn answers_the_daemon_s_questions_from_the_kotlin_sources() {
             .unwrap()
             .into_inner()
             .is_valid
+    );
+
+    runner.kill(KillProcessRequest {}).await.unwrap();
+    assert!(exits_within(&mut child, Duration::from_secs(5)));
+}
+
+/// The daemon asks the runner to write the function it suggested for a
+/// step into a source the user chose, or into a new one: the runner gives
+/// the edit, computed from the source as the editor has it, and writes
+/// nothing itself.
+#[tokio::test]
+async fn writes_a_suggested_function_into_a_source_or_a_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let file = project.join("src/test/kotlin/example/Steps.kt");
+    // A source with no step is not offered.
+    fs::write(
+        project.join("src/test/kotlin/example/Texts.kt"),
+        "package example\n\nobject Texts\n",
+    )
+    .unwrap();
+    let (mut child, port) = start(Command::new(HELPER).arg("runner"), &project);
+    let mut runner = connect(port).await;
+
+    let files = runner
+        .get_implementation_files(Empty {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(files.implementation_file_paths, [file.to_string_lossy()]);
+
+    let mut asked = validate("Pay {} now");
+    asked.step_value.as_mut().unwrap().parameterized_step_value = "Pay <amount> now".into();
+    asked.step_value.as_mut().unwrap().parameters = vec!["amount".into()];
+    let suggested = runner
+        .validate_step(asked)
+        .await
+        .unwrap()
+        .into_inner()
+        .suggestion;
+    // Nothing is suggested for an empty step, so Gauge offers no quick fix.
+    assert_eq!(
+        runner
+            .validate_step(validate(""))
+            .await
+            .unwrap()
+            .into_inner()
+            .suggestion,
+        ""
+    );
+
+    // The editor's unsaved text: a blank line more above the last function.
+    let unsaved = STEPS.replace(
+        "    @Step(\"Twice\")\n    fun again",
+        "\n    @Step(\"Twice\")\n    fun again",
+    );
+    runner
+        .cache_file(cached(&file, FileStatus::Opened, &unsaved))
+        .await
+        .unwrap();
+    let diff = runner
+        .implement_stub(StubImplementationCodeRequest {
+            implementation_file_path: file.to_string_lossy().into(),
+            codes: vec![suggested.clone()],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(Path::new(&diff.file_path), file);
+    let [text_diff] = &diff.text_diffs[..] else {
+        panic!("{diff:?}")
+    };
+    let span = text_diff.span.unwrap();
+    // After the last function, `again`, which ends on line 18 (from 0) of
+    // the unsaved text, and on line 17 of the file.
+    assert_eq!(
+        (span.start, span.start_char, span.end, span.end_char),
+        (18, 5, 18, 5)
+    );
+    assert_eq!(
+        text_diff.content,
+        "\n\n    @Step(\"Pay <amount> now\")\n    fun payNow(arg0: Any) {\n        \
+         throw UnsupportedOperationException(\"Provide custom implementation\")\n    }"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), STEPS);
+
+    // A new source beside the step functions, in their package.
+    let diff = runner
+        .implement_stub(StubImplementationCodeRequest {
+            implementation_file_path: String::new(),
+            codes: vec![suggested],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let new = project.join("src/test/kotlin/example/StepImplementation.kt");
+    assert_eq!(Path::new(&diff.file_path), new);
+    assert!(
+        diff.text_diffs[0]
+            .content
+            .starts_with("package example\n\nimport com.thoughtworks.gauge.Step\n\nclass StepImplementation {\n    @Step(\"Pay <amount> now\")\n"),
+        "{}",
+        diff.text_diffs[0].content
+    );
+    assert!(!new.exists());
+    // Taken names are skipped.
+    fs::write(&new, "class StepImplementation\n").unwrap();
+    let diff = runner
+        .implement_stub(StubImplementationCodeRequest {
+            implementation_file_path: String::new(),
+            codes: vec!["\n\t@Step(\"Go\")\n\tfun go() {\n\t}".into()],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        Path::new(&diff.file_path),
+        project.join("src/test/kotlin/example/StepImplementation1.kt")
+    );
+    // Something that is not a function is refused.
+    assert!(
+        runner
+            .implement_stub(StubImplementationCodeRequest {
+                implementation_file_path: file.to_string_lossy().into(),
+                codes: vec!["val x = 1".into()],
+            })
+            .await
+            .is_err()
     );
 
     runner.kill(KillProcessRequest {}).await.unwrap();

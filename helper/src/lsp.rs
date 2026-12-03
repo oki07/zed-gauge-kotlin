@@ -13,15 +13,21 @@
 //! with every other diagnostic of its file ([`ranges`]); the code lenses
 //! that run or debug a specification, which Zed cannot carry out, left
 //! out ([`lenses`]); an answer to a code action request with the caret in
-//! a parameter, which gets the helper's own action ([`convert`]); and the
-//! daemon's answer to `initialize`, which also
+//! a parameter, which gets the helper's own action ([`convert`]), and one
+//! on a step that has no implementation, whose Gauge command is replaced by
+//! the helper's quick fixes ([`implement`]); a diagnostic that holds the
+//! function Gauge suggests for such a step, which the editor keeps in its
+//! `data` instead of its `code`, and gives back to the daemon in `code`;
+//! and the daemon's answer to `initialize`, which also
 //! declares the folding ranges and the references that the helper gives
-//! itself ([`folding`], [`references`]). The log shows each as received and
+//! itself ([`folding`], [`references`]), and the command of its quick
+//! fixes. The log shows each as received and
 //! as passed on. Requests for folding ranges, and the editor's requests
 //! about a Kotlin document, are answered by the helper and do not reach the
 //! daemon. A request for references, also in a Kotlin document, is answered
 //! by the helper from what it asks the daemon itself, under ids of its own
-//! whose answers the editor does not get.
+//! whose answers the editor does not get; so is the command of the quick
+//! fixes, which also asks the editor to open a file and to edit it.
 //!
 //! When the daemon stops without the editor having asked it to, the helper
 //! answers the requests it left unanswered with an error, starts it again
@@ -62,6 +68,7 @@ use crate::convert;
 use crate::daemon::{self, Daemon, Versions};
 use crate::folding;
 use crate::gauge_home::{self, GaugeHome};
+use crate::implement;
 use crate::kotlin_files::{self, KotlinFiles};
 use crate::lenses;
 use crate::library::{self, Told};
@@ -109,6 +116,10 @@ const PRINTED_GRACE: Duration = Duration::from_secs(1);
 /// every change.
 const LOGGED_BYTES: usize = 500;
 
+/// How long the editor is given to answer one of the helper's requests: to
+/// open a file, or to edit one.
+const EDITOR_ANSWER_LIMIT: Duration = Duration::from_secs(10);
+
 /// What the two directions share.
 struct Shared {
     /// The running daemon's input. Held while a message of the editor's is
@@ -118,6 +129,8 @@ struct Shared {
     to_daemon: Mutex<Option<ChildStdin>>,
     /// Held only briefly, never while a pipe is read or written.
     state: Mutex<State>,
+    /// The project's folder, where the daemon runs.
+    project: PathBuf,
 }
 
 struct State {
@@ -240,6 +253,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             daemon,
             waiting: None,
         }),
+        project: project.clone(),
     });
     for message in std::iter::once(&first).chain(&early) {
         from_editor_one(&shared, &kotlin, &mut to_editor, message, &log);
@@ -689,6 +703,10 @@ fn from_editor_one(
         pass_to_daemon(shared, message, log);
         return;
     };
+    if lock(&shared.state).session.editor_answered(&value) {
+        log.line(&format!("zed -> helper {}", logged(&message.body)));
+        return;
+    }
     let answer = kotlin_files::answer(&value).or_else(|| {
         folding::answer(&value, |uri| {
             lock(&shared.state).session.text(uri).map(str::to_string)
@@ -704,6 +722,13 @@ fn from_editor_one(
         None if value["method"] == "textDocument/references" && value.get("id").is_some() => {
             log.line(&format!("zed -> helper {}", logged(&message.body)));
             find_uses(shared, kotlin, to_editor, value.clone(), log);
+        }
+        None if value["method"] == "workspace/executeCommand"
+            && value["params"]["command"] == implement::COMMAND
+            && value.get("id").is_some() =>
+        {
+            log.line(&format!("zed -> helper {}", logged(&message.body)));
+            create_step_implementation(shared, to_editor, value.clone(), log);
         }
         None => pass_to_daemon(shared, message, log),
     }
@@ -745,6 +770,83 @@ fn find_uses(
             log.line(&format!("writing to the editor failed: {error}"));
         }
     });
+}
+
+/// Runs the command of the quick fix that creates a step implementation
+/// ([`implement`]), away from the editor's other messages, whose answers
+/// it waits for.
+fn create_step_implementation(
+    shared: &Arc<Shared>,
+    to_editor: &ToEditor,
+    request: Value,
+    log: &Log,
+) {
+    let shared = Arc::clone(shared);
+    let to_editor = to_editor.clone();
+    let log = log.clone();
+    thread::spawn(move || {
+        let mut daemon = Asking {
+            shared: &shared,
+            log: &log,
+        };
+        let mut editor = EditorAsking {
+            shared: &shared,
+            to_editor,
+            log: &log,
+            request: request["id"].clone(),
+        };
+        implement::create(&mut daemon, &mut editor, &request["params"]["arguments"]);
+    });
+}
+
+/// The sources a step implementation can be added to, as the daemon gives
+/// them; none when it gives none.
+fn implementation_files(daemon: &mut impl references::Daemon) -> Vec<String> {
+    daemon
+        .ask("gauge/getImplFiles", json!({"concept": false}))
+        .and_then(|answer| answer["result"].as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The editor, asked by the helper itself while it runs the editor's
+/// request `request`.
+struct EditorAsking<'a> {
+    shared: &'a Shared,
+    to_editor: ToEditor,
+    log: &'a Log,
+    request: Value,
+}
+
+impl implement::Editor for EditorAsking<'_> {
+    fn answer(&mut self, result: Value) {
+        let answer = json!({"jsonrpc": "2.0", "id": self.request, "result": result});
+        if let Err(error) = send(&mut self.to_editor, &answer, "helper -> zed", self.log) {
+            self.log
+                .line(&format!("writing to the editor failed: {error}"));
+        }
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Option<Value> {
+        let (answer, answered) = mpsc::channel();
+        let id = lock(&self.shared.state).session.ask_editor(answer);
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        send(&mut self.to_editor, &request, "helper -> zed", self.log).ok()?;
+        let answer = answered.recv_timeout(EDITOR_ANSWER_LIMIT).ok();
+        if answer.is_none() {
+            self.log.line(&format!(
+                "the editor did not answer {id} within {} s",
+                EDITOR_ANSWER_LIMIT.as_secs()
+            ));
+        }
+        answer
+    }
+
+    fn show_error(&mut self, message: &str) {
+        show(&mut self.to_editor, message, self.log);
+    }
 }
 
 /// The running daemon, asked by the helper itself.
@@ -857,8 +959,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Passes the daemon's messages to the editor until the daemon's output ends.
 fn from_daemon_to_editor(
     input: &mut impl BufRead,
-    output: &mut impl Write,
-    shared: &Shared,
+    output: &mut ToEditor,
+    shared: &Arc<Shared>,
     log: &Log,
 ) -> io::Result<()> {
     while let Some(message) = read_from_daemon(input, shared)? {
@@ -887,8 +989,8 @@ fn read_from_daemon(input: &mut impl BufRead, shared: &Shared) -> io::Result<Opt
 /// Passes one message of the daemon's to the editor.
 fn pass_on(
     message: &Message,
-    output: &mut impl Write,
-    shared: &Shared,
+    output: &mut ToEditor,
+    shared: &Arc<Shared>,
     log: &Log,
 ) -> io::Result<()> {
     if lock(&shared.state).session.for_helper(&message.body) {
@@ -918,6 +1020,7 @@ fn pass_on(
         && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
         && folding::declare(&mut answer)
         && references::declare(&mut answer)
+        && implement::declare(&mut answer)
     {
         log.line(&format!(
             "gauge -> helper {} (answered in {} ms)",
@@ -937,6 +1040,19 @@ fn pass_on(
             request.waited().as_millis()
         ));
         return send(output, &answer, "helper -> zed", log);
+    }
+    if let Some(request) = &answered
+        && request.method == "textDocument/codeAction"
+        && let Ok(answer) = serde_json::from_slice::<Value>(&message.body)
+        && !implement::stubs(&answer).is_empty()
+    {
+        log.line(&format!(
+            "gauge -> helper {} (answered in {} ms)",
+            logged(&message.body),
+            request.waited().as_millis()
+        ));
+        complete_code_actions(shared, output, answer, request.actions.clone(), log);
+        return Ok(());
     }
     if let Some(request) = &answered
         && !request.actions.is_empty()
@@ -967,10 +1083,14 @@ fn pass_on(
     }
     if answered.is_none()
         && let Ok(mut notice) = serde_json::from_slice::<Value>(&message.body)
-        && ranges::repair(&mut notice)
     {
-        log.line(&format!("gauge -> helper {}", logged(&message.body)));
-        return send(output, &notice, "helper -> zed", log);
+        let repaired = ranges::repair(&mut notice);
+        let keeps_data = lock(&shared.state).session.editor_keeps_data();
+        let hidden = keeps_data && implement::hide_stubs(&mut notice);
+        if repaired || hidden {
+            log.line(&format!("gauge -> helper {}", logged(&message.body)));
+            return send(output, &notice, "helper -> zed", log);
+        }
     }
     match answered {
         Some(request) => log.line(&format!(
@@ -983,6 +1103,34 @@ fn pass_on(
     write_message(output, &message.header, &message.body)
 }
 
+/// Gives the editor the daemon's `answer` to a code action request on a
+/// step that has no implementation, with the helper's quick fixes for it,
+/// once the daemon has said which sources can take one, and with the
+/// helper's own `actions`.
+fn complete_code_actions(
+    shared: &Arc<Shared>,
+    to_editor: &ToEditor,
+    mut answer: Value,
+    actions: Vec<Value>,
+    log: &Log,
+) {
+    let shared = Arc::clone(shared);
+    let mut to_editor = to_editor.clone();
+    let log = log.clone();
+    thread::spawn(move || {
+        let mut daemon = Asking {
+            shared: &shared,
+            log: &log,
+        };
+        let files = implementation_files(&mut daemon);
+        implement::answer(&mut answer, &files, &shared.project);
+        convert::answer(&mut answer, &actions);
+        if let Err(error) = send(&mut to_editor, &answer, "helper -> zed", &log) {
+            log.line(&format!("writing to the editor failed: {error}"));
+        }
+    });
+}
+
 /// Brings a daemon started again to where the editor left the one before:
 /// sends it the editor's `initialize`, keeps its answer from the editor
 /// while passing on whatever else it says, then sends the rest of the
@@ -991,8 +1139,8 @@ fn bring_up(
     (initialize, rest): (Value, Vec<Value>),
     to_daemon: &mut impl Write,
     from_daemon: &mut impl BufRead,
-    to_editor: &mut impl Write,
-    shared: &Shared,
+    to_editor: &mut ToEditor,
+    shared: &Arc<Shared>,
     log: &Log,
 ) -> io::Result<bool> {
     send(to_daemon, &initialize, "helper -> gauge", log)?;

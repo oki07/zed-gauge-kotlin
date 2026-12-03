@@ -599,7 +599,7 @@ while IFS= read -r line; do
     Content-Length:*) length=${line#Content-Length: } ;;
     "")
       body=$(dd bs=1 count="$length" 2>/dev/null)
-      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":([0-9]+).*/\1/p')
+      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
       at=$(printf '%s' "$body" | sed -n -E 's/.*"character":([0-9]+).*/\1/p')
       case "$body" in
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
@@ -611,6 +611,8 @@ while IFS= read -r line; do
         *'"method":"textDocument/codeAction"'*)
           line=$(printf '%s' "$body" | sed -n -E 's/.*"line":([0-9]+).*/\1/p')
           answer "$(sed -e "s/ID/$id/" "actions-$line.json")" ;;
+        *'"method":"gauge/getImplFiles"'*)
+          answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$(cat impl-files.json 2>/dev/null || echo '[]')}" ;;
       esac ;;
   esac
 done
@@ -924,7 +926,9 @@ fn folding_ranges_are_declared_and_given_by_the_helper_from_the_open_text() {
     );
     assert_eq!(
         answer(1)["result"]["capabilities"],
-        serde_json::json!({"foldingRangeProvider": true, "referencesProvider": true})
+        serde_json::json!({"foldingRangeProvider": true, "referencesProvider": true,
+                           "executeCommandProvider":
+                               {"commands": ["gauge-kotlin.createStepImplementation"]}})
     );
     let uri = format!("file://{}/specs/a.spec", project.display());
     send(
@@ -1308,7 +1312,13 @@ fn a_code_action_in_a_parameter_is_added_to_what_the_daemon_answers() {
         json!({"jsonrpc": "2.0", "id": 1, "result": [convert(2, 6, 12)]})
     );
     send(asked(2, 3, 8));
-    let mut both = given[1].as_array().unwrap().clone();
+    // Gauge's command for the step is replaced by the quick fix for a new
+    // source (the project implements no step); its other command stays.
+    let new_file = "Create step implementation in a new file";
+    let mut both = vec![json!({"title": new_file, "kind": "quickfix",
+        "command": {"title": new_file, "command": "gauge-kotlin.createStepImplementation",
+                    "arguments": [{"file": "", "code": "stub"}]}})];
+    both.push(given[1][1].clone());
     both.push(convert(3, 7, 9));
     assert_eq!(
         serde_json::from_str::<Value>(&answer(2)).unwrap(),
@@ -1329,6 +1339,185 @@ fn a_code_action_in_a_parameter_is_added_to_what_the_daemon_answers() {
     // written.
     send(asked(4, 2, 3));
     assert_eq!(answer(4), r#"{"jsonrpc":"2.0","id":4,"result":null}"#);
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+}
+
+/// A `gauge` that reports one undefined step, with the function suggested
+/// for it as the diagnostic's code, answers a code action request with
+/// Gauge's command, and the requests that carry the command out with what
+/// the files beside it hold.
+const IMPLEMENTING_GAUGE: &str = r#"#!/bin/sh
+[ "$1" = --version ] && exit 0
+answer() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"
+}
+length=0
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  case "$line" in
+    Content-Length:*) length=${line#Content-Length: } ;;
+    "")
+      body=$(dd bs=1 count="$length" 2>/dev/null)
+      printf '%s\n' "$body" >> received
+      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+      case "$body" in
+        *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"codeActionProvider\":true}}}" ;;
+        *'"method":"textDocument/didOpen"'*) answer "$(cat diagnostics.json)" ;;
+        *'"method":"textDocument/codeAction"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[{\"title\":\"Create step implementation\",\"command\":\"gauge.generate.step\",\"arguments\":[\"STUB\"]}]}" ;;
+        *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$(cat impl-files.json)}" ;;
+        *'"method":"gauge/putStubImpl"'*) answer "$(sed -e "s/\"ID\"/$id/" edit.json)" ;;
+      esac ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let steps = project.join("src/test/kotlin/Steps.kt");
+    fs::create_dir_all(steps.parent().unwrap()).unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
+    fs::write(&steps, "class Steps {\n}\n").unwrap();
+    let spec = format!("file://{}/specs/a.spec", project.display());
+    let kotlin = format!("file://{}", steps.display());
+    let undefined = json!({"range": {"start": {"line": 2, "character": 0},
+                                     "end": {"line": 2, "character": 7}},
+                           "severity": 1, "message": "Step implementation not found"});
+    let mut reported = undefined.clone();
+    reported["code"] = json!("STUB");
+    fs::write(
+        project.join("diagnostics.json"),
+        json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+               "params": {"uri": spec, "diagnostics": [reported]}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(project.join("impl-files.json"), json!([steps]).to_string()).unwrap();
+    let text_edit = json!({"range": {"start": {"line": 1, "character": 0},
+                                     "end": {"line": 1, "character": 0}},
+                           "newText": "    @Step(\"Go\")\n    fun go() {\n    }\n"});
+    fs::write(
+        project.join("edit.json"),
+        json!({"jsonrpc": "2.0", "id": "ID", "result": {"changes": {kotlin.clone(): [text_edit]}}})
+            .to_string(),
+    )
+    .unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), IMPLEMENTING_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    // The helper's next message that `wanted` takes.
+    let mut next = |wanted: &dyn Fn(&Value) -> bool| loop {
+        let message: Value = serde_json::from_str(&read_frame(&mut output)).unwrap();
+        if wanted(&message) {
+            return message;
+        }
+    };
+
+    send(
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"capabilities": {
+        "textDocument": {"publishDiagnostics": {"dataSupport": true}}}}}),
+    );
+    let initialized = next(&|m| m["id"] == 0);
+    assert_eq!(
+        initialized["result"]["capabilities"]["executeCommandProvider"],
+        json!({"commands": ["gauge-kotlin.createStepImplementation"]})
+    );
+    send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    send(
+        json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": spec, "languageId": "gauge", "version": 0,
+                         "text": "# A\n## B\n* Go\n"}}}),
+    );
+    // The suggested function is not shown after the message.
+    let published = next(&|m| m["method"] == "textDocument/publishDiagnostics");
+    let mut kept = undefined.clone();
+    kept["data"] = json!({"stub": "STUB"});
+    assert_eq!(published["params"]["diagnostics"], json!([kept]));
+
+    let at = json!({"line": 2, "character": 3});
+    send(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/codeAction", "params": {
+        "textDocument": {"uri": spec}, "range": {"start": at, "end": at},
+        "context": {"diagnostics": [kept]}}}),
+    );
+    let actions = next(&|m| m["id"] == 1);
+    let titles: Vec<&str> = actions["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| action["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Create step implementation in Steps.kt",
+            "Create step implementation in a new file"
+        ]
+    );
+    // The daemon read the function from the code, as it put it there.
+    let received = fs::read_to_string(project.join("received")).unwrap();
+    let asked = received
+        .lines()
+        .find(|line| line.contains("textDocument/codeAction"))
+        .unwrap();
+    assert!(asked.contains(r#""code":"STUB""#), "{asked}");
+
+    send(
+        json!({"jsonrpc": "2.0", "id": 2, "method": "workspace/executeCommand",
+                "params": actions["result"][0]["command"].clone()}),
+    );
+    // The command is answered first; then the file is opened, edited and
+    // shown with the caret on the function's name.
+    let first =
+        next(&|m| m["id"] == 2 || m.get("method").is_some_and(|m| m != "window/logMessage"));
+    assert_eq!(first, json!({"jsonrpc": "2.0", "id": 2, "result": null}));
+    let opened = next(&|m| m.get("method").is_some());
+    assert_eq!(opened["method"], "window/showDocument");
+    assert_eq!(opened["params"], json!({"uri": kotlin, "takeFocus": true}));
+    send(json!({"jsonrpc": "2.0", "id": opened["id"], "result": {"success": true}}));
+    let edited = next(&|m| m.get("method").is_some());
+    assert_eq!(edited["method"], "workspace/applyEdit");
+    assert_eq!(
+        edited["params"]["edit"]["changes"][&kotlin][0]["newText"],
+        "    @Step(\"Go\")\n    fun go() {\n    }\n"
+    );
+    send(json!({"jsonrpc": "2.0", "id": edited["id"], "result": {"applied": true}}));
+    let shown = next(&|m| m.get("method").is_some());
+    let caret = json!({"line": 2, "character": 8});
+    assert_eq!(
+        shown["params"],
+        json!({"uri": kotlin, "takeFocus": true, "selection": {"start": caret, "end": caret}})
+    );
+    send(json!({"jsonrpc": "2.0", "id": shown["id"], "result": {"success": true}}));
+    // The editor's answers are the helper's: the daemon gets none of them.
+    let received = fs::read_to_string(project.join("received")).unwrap();
+    assert!(
+        !received.contains("gauge-kotlin-helper:editor:"),
+        "{received}"
+    );
+    assert!(
+        received.contains(r#""method":"gauge/putStubImpl""#),
+        "{received}"
+    );
     drop(input);
     assert!(helper.wait().unwrap().success());
 }

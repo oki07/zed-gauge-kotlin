@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::columns;
 use crate::completion::{self, Asked};
 use crate::convert;
+use crate::implement;
 
 /// The id of the `initialize` request the helper sends to a daemon it has
 /// started again. The editor's ids are its own; a string with the helper's
@@ -27,6 +28,9 @@ pub const REPLAY_INITIALIZE_ID: &str = "gauge-kotlin-helper:initialize";
 
 /// The start of the ids of the other requests the helper sends a daemon.
 const ASKED_ID: &str = "gauge-kotlin-helper:asked:";
+
+/// The start of the ids of the requests the helper sends the editor.
+const EDITOR_ASKED_ID: &str = "gauge-kotlin-helper:editor:";
 
 /// The error a request gets when the daemon stopped before answering it: the
 /// protocol's "the server cancelled the request", which Zed drops quietly.
@@ -46,6 +50,10 @@ pub struct Session {
     /// logged, by the request's id, until it is answered: the daemon may
     /// show the error too, and the editor is not to see it.
     failed: HashMap<String, String>,
+    /// The helper's own requests the editor has not answered yet: where
+    /// each answer goes, by the request's id.
+    editor_asked: HashMap<String, Sender<Value>>,
+    next_editor_asked: u64,
     /// The editor asked the daemon to shut down or to exit.
     pub closing: bool,
     /// The running daemon has answered `initialize`.
@@ -111,6 +119,12 @@ impl Session {
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
+            if method == "textDocument/codeAction" && self.editor_keeps_data() {
+                let mut restored = message.clone();
+                if implement::restore_stubs(&mut restored) {
+                    for_daemon = Some(restored);
+                }
+            }
             self.pending.insert(
                 id.to_string(),
                 Request {
@@ -190,6 +204,39 @@ impl Session {
             self.ready = true;
         }
         Some(request)
+    }
+
+    /// Whether the editor keeps a diagnostic's `data` for its code action
+    /// requests, as it said when it initialized.
+    pub fn editor_keeps_data(&self) -> bool {
+        self.initialize.as_ref().is_some_and(implement::keeps_data)
+    }
+
+    /// The id of a request the helper sends the editor itself, whose answer
+    /// is to be sent to `answer`.
+    pub fn ask_editor(&mut self, answer: Sender<Value>) -> String {
+        self.next_editor_asked += 1;
+        let id = format!("{EDITOR_ASKED_ID}{}", self.next_editor_asked);
+        self.editor_asked.insert(id.clone(), answer);
+        id
+    }
+
+    /// Takes the editor's answer to one of the helper's own requests, and
+    /// sends it where it is to go. False for any other message.
+    pub fn editor_answered(&mut self, message: &Value) -> bool {
+        if message.get("method").is_some() {
+            return false;
+        }
+        let Some(id) = message.get("id").and_then(Value::as_str) else {
+            return false;
+        };
+        if !id.starts_with(EDITOR_ASKED_ID) {
+            return false;
+        }
+        if let Some(answer) = self.editor_asked.remove(id) {
+            let _ = answer.send(message.clone());
+        }
+        true
     }
 
     /// The id of a request the helper sends the daemon itself, whose answer

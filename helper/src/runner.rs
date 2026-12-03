@@ -15,10 +15,10 @@
 //! Java runner. It exits when the daemon asks it to, or when the daemon is
 //! gone.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -36,11 +36,12 @@ use crate::gauge_messages::{
     ImplementationFileListResponse, KillProcessRequest, RefactorRequest, RefactorResponse, Span,
     StepNameRequest, StepNameResponse, StepNamesRequest, StepNamesResponse, StepPositionsRequest,
     StepPositionsResponse, StepValidateRequest, StepValidateResponse,
-    StubImplementationCodeRequest,
+    StubImplementationCodeRequest, TextDiff,
 };
-use crate::kotlin::{Index, Range};
+use crate::kotlin::{self, Index, Range};
 use crate::library;
 use crate::log::Log;
+use crate::stub;
 
 /// How often the runner looks whether the daemon that started it is gone.
 const PARENT_POLL: Duration = Duration::from_millis(500);
@@ -233,7 +234,7 @@ impl Runner for Service {
                     is_valid: false,
                     error_message: "Step implementation not found".into(),
                     error_type: ErrorType::StepImplementationNotFound.into(),
-                    suggestion: stub(&request.step_text, parameterized, parameters),
+                    suggestion: stub::suggestion(&request.step_text, parameterized, parameters),
                 }
             }
             1 => StepValidateResponse {
@@ -373,9 +374,12 @@ impl Runner for Service {
         _: Request<Empty>,
     ) -> Result<Response<ImplementationFileListResponse>, Status> {
         let started = Instant::now();
+        // The sources a step implementation can be added to: those that
+        // implement steps, not every Kotlin source of the project.
         let implementation_file_paths: Vec<String> = self
             .index()
-            .files()
+            .step_files()
+            .iter()
             .map(|file| file.to_string_lossy().into_owned())
             .collect();
         self.answered(
@@ -450,12 +454,29 @@ impl Runner for Service {
 
     async fn implement_stub(
         &self,
-        _: Request<StubImplementationCodeRequest>,
+        request: Request<StubImplementationCodeRequest>,
     ) -> Result<Response<FileDiff>, Status> {
-        self.log.line("runner: ImplementStub: not done here");
-        Err(Status::unimplemented(
-            "Gauge for Kotlin does not write step implementations into Kotlin files yet",
-        ))
+        let started = Instant::now();
+        let request = request.into_inner();
+        let mut index = self.index();
+        let path = Path::new(&request.implementation_file_path);
+        let written = if !request.implementation_file_path.is_empty() && index.has(path) {
+            add_to_source(&mut index, path, &request.codes)
+        } else {
+            add_to_new_source(&mut index, &request.codes)
+        };
+        drop(index);
+        match written {
+            Ok(diff) => {
+                self.answered(&format!("ImplementStub: in {}", diff.file_path), started);
+                Ok(Response::new(diff))
+            }
+            Err(error) => {
+                self.log
+                    .line(&format!("runner: ImplementStub: refused: {error}"));
+                Err(Status::failed_precondition(error))
+            }
+        }
     }
 
     async fn refactor(
@@ -495,6 +516,82 @@ impl Runner for Service {
     }
 }
 
+/// The functions `codes` added to the project's Kotlin source at `path`,
+/// to its text as the editor has it while it is open.
+fn add_to_source(index: &mut Index, path: &Path, codes: &[String]) -> Result<FileDiff, String> {
+    let text = index
+        .text(path)
+        .ok_or_else(|| format!("{} cannot be read", path.display()))?;
+    let steps: Vec<Range> = index
+        .steps_in(path)
+        .iter()
+        .map(|entry| entry.function)
+        .collect();
+    let insertion = stub::add(&text, &steps, &index.step_annotation(path), codes)?;
+    Ok(FileDiff {
+        file_path: path.to_string_lossy().into_owned(),
+        text_diffs: vec![TextDiff {
+            span: Some(at(insertion.at)),
+            content: insertion.text,
+        }],
+    })
+}
+
+/// The functions `codes` in a new Kotlin source, in a class of its own
+/// named as the file: `StepImplementation.kt`, else `StepImplementation1.kt`
+/// and so on, in the folder that holds the most step functions, in its
+/// package; `src/test/kotlin` when the project implements no step.
+fn add_to_new_source(index: &mut Index, codes: &[String]) -> Result<FileDiff, String> {
+    let mut functions: BTreeMap<PathBuf, (usize, PathBuf)> = BTreeMap::new();
+    for entry in &index.steps().entries {
+        if let Some(folder) = entry.file.parent() {
+            functions
+                .entry(folder.to_path_buf())
+                .or_insert((0, entry.file.clone()))
+                .0 += 1;
+        }
+    }
+    let most = functions.values().map(|(count, _)| *count).max();
+    let (folder, package) = match functions
+        .iter()
+        .find(|(_, (count, _))| Some(*count) == most)
+    {
+        Some((folder, (_, file))) => (folder.clone(), index.package(file)),
+        None => (index.root().join("src/test/kotlin"), Vec::new()),
+    };
+    let (class, file) = std::iter::once(String::new())
+        .chain((1..).map(|n| n.to_string()))
+        .map(|n| format!("StepImplementation{n}"))
+        .map(|class| {
+            let file = folder.join(format!("{class}.kt"));
+            (class, file)
+        })
+        .find(|(_, file)| !file.exists() && !index.has(file))
+        .ok_or("no free file name")?;
+    Ok(FileDiff {
+        file_path: file.to_string_lossy().into_owned(),
+        text_diffs: vec![TextDiff {
+            span: Some(at(kotlin::Position {
+                line: 0,
+                character: 0,
+            })),
+            content: stub::new_source(&class, &package, codes)?,
+        }],
+    })
+}
+
+/// Where a text diff goes, as the daemon passes it to the editor: lines
+/// from 0, characters in UTF-16 code units.
+fn at(position: kotlin::Position) -> Span {
+    let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+    Span {
+        start: count(position.line),
+        end: count(position.line),
+        start_char: count(position.character),
+        end_char: count(position.character),
+    }
+}
+
 /// Where a function is, as Gauge's runners give it: lines from 1.
 fn span(range: Range) -> Span {
     let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
@@ -506,85 +603,9 @@ fn span(range: Range) -> Span {
     }
 }
 
-/// The Kotlin function Gauge suggests for a step that has none, as Gauge's
-/// Java runner suggests a Java method.
-fn stub(step: &str, parameterized: &str, parameters: usize) -> String {
-    let text: String = parameterized
-        .chars()
-        .flat_map(|c| match c {
-            '"' | '\\' | '$' => vec!['\\', c],
-            c => vec![c],
-        })
-        .collect();
-    let parameters: Vec<String> = (0..parameters).map(|i| format!("arg{i}: Any")).collect();
-    format!(
-        "\n\t@Step(\"{text}\")\n\tfun {}({}) {{\n\t\tthrow UnsupportedOperationException(\"Provide custom implementation\")\n\t}}",
-        function_name(step),
-        parameters.join(", ")
-    )
-}
-
-/// A function name made of a step's words: `{}` and anything that cannot be
-/// part of a Kotlin name left out, the first word lowercase, the others
-/// capitalised, as Gauge's Java runner names a method.
-fn function_name(step: &str) -> String {
-    static UNNAMED: AtomicUsize = AtomicUsize::new(1);
-    let words = step
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|word| !word.is_empty());
-    let mut name = String::new();
-    for (i, word) in words.enumerate() {
-        let mut chars = word.chars();
-        let Some(first) = chars.next() else { continue };
-        if i == 0 {
-            name.extend(first.to_lowercase());
-        } else {
-            name.extend(first.to_uppercase());
-        }
-        name.extend(chars.flat_map(char::to_lowercase));
-    }
-    match name.chars().next() {
-        None => format!("implementation{}", UNNAMED.fetch_add(1, Ordering::Relaxed)),
-        Some(first) if first.is_numeric() => format!("step{name}"),
-        Some(_) => name,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_missing_step_is_suggested_as_a_kotlin_function() {
-        assert_eq!(
-            stub(
-                "The word {} has {} vowels.",
-                "The word <gauge> has <3> vowels.",
-                2
-            ),
-            "\n\t@Step(\"The word <gauge> has <3> vowels.\")\n\tfun theWordHasVowels(arg0: Any, arg1: Any) {\n\t\t\
-             throw UnsupportedOperationException(\"Provide custom implementation\")\n\t}"
-        );
-    }
-
-    #[test]
-    fn the_suggested_text_is_a_valid_kotlin_string() {
-        let suggested = stub("Pay {} \"now\"", "Pay <$5> \"now\" \\ ok", 1);
-        assert!(
-            suggested.contains(r#"@Step("Pay <\$5> \"now\" \\ ok")"#),
-            "{suggested}"
-        );
-    }
-
-    #[test]
-    fn the_suggested_name_is_a_kotlin_name() {
-        assert_eq!(
-            function_name("Vowels in English language are {}."),
-            "vowelsInEnglishLanguageAre"
-        );
-        assert_eq!(function_name("3 apples"), "step3Apples");
-        assert!(function_name("{} {}").starts_with("implementation"));
-    }
 
     #[test]
     fn spans_count_lines_from_one() {

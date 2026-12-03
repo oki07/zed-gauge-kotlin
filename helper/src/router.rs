@@ -14,7 +14,10 @@
 //! the project's folder (`client/registerCapability`), and from then on
 //! passes each of Zed's messages to the project it is about. References are
 //! the exception: Zed takes no registration for them after it started the
-//! server, so the helper declares them in its answer to `initialize`.
+//! server, so the helper declares them in its answer to `initialize`, and
+//! so the command of its quick fix that creates a step implementation
+//! ([`implement`]), which goes to the project whose document Zed last
+//! spoke of.
 //!
 //! A project is looked for when a document opens and when Zed reports that a
 //! manifest.json was made or changed, so a project made while Zed is open is
@@ -35,6 +38,7 @@ use std::thread::{self, JoinHandle};
 
 use serde_json::{Value, json};
 
+use crate::implement;
 use crate::log::Log;
 use crate::lsp::{logged, read_message, write_message};
 use crate::session::SERVER_CANCELLED;
@@ -167,6 +171,7 @@ impl Router {
                     "capabilities": {
                         "textDocumentSync": TEXT_DOCUMENT_SYNC_FULL,
                         "referencesProvider": true,
+                        "executeCommandProvider": {"commands": [implement::COMMAND]},
                     },
                 }});
                 let mut state = lock(&self.state);
@@ -745,7 +750,7 @@ fn register_request(
         .flatten()
         .filter(|(name, value)| match name.as_str() {
             _ if matches!(value, Value::Null | Value::Bool(false)) => false,
-            "workspaceSymbolProvider" | "referencesProvider" => false,
+            "workspaceSymbolProvider" | "referencesProvider" | "executeCommandProvider" => false,
             "textDocumentSync" => **value != TEXT_DOCUMENT_SYNC_FULL,
             name => !FEATURES.iter().any(|(given, _)| *given == name),
         })

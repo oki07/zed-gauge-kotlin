@@ -27,6 +27,7 @@ mod convert;
 mod daemon;
 mod folding;
 mod gauge_home;
+mod implement;
 mod kotlin;
 mod kotlin_files;
 mod lenses;
@@ -41,6 +42,7 @@ mod run;
 mod runner;
 mod session;
 mod settings;
+mod stub;
 mod version;
 
 /// Class files and JARs written for tests.
