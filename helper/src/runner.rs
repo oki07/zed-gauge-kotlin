@@ -11,6 +11,10 @@
 //! helper turns into what Zed can open; asked for the steps in that place,
 //! the runner gives them; such a step is not renamed.
 //!
+//! Asked to rename a step, it gives the edits to the Kotlin function that
+//! implements it ([`refactor`]) and leaves them to the daemon to give the
+//! editor; it writes no file.
+//!
 //! It runs no step: specifications are run by `gauge run` with Gauge's own
 //! Java runner. It exits when the daemon asks it to, or when the daemon is
 //! gone.
@@ -32,15 +36,16 @@ use crate::gauge_messages::runner_server::{Runner, RunnerServer};
 use crate::gauge_messages::step_positions_response::StepPosition;
 use crate::gauge_messages::step_validate_response::ErrorType;
 use crate::gauge_messages::{
-    CacheFileRequest, Empty, FileDiff, ImplementationFileGlobPatternResponse,
-    ImplementationFileListResponse, KillProcessRequest, RefactorRequest, RefactorResponse, Span,
-    StepNameRequest, StepNameResponse, StepNamesRequest, StepNamesResponse, StepPositionsRequest,
-    StepPositionsResponse, StepValidateRequest, StepValidateResponse,
-    StubImplementationCodeRequest, TextDiff,
+    CacheFileRequest, Empty, FileChanges, FileDiff, ImplementationFileGlobPatternResponse,
+    ImplementationFileListResponse, KillProcessRequest, ParameterPosition, ProtoStepValue,
+    RefactorRequest, RefactorResponse, Span, StepNameRequest, StepNameResponse, StepNamesRequest,
+    StepNamesResponse, StepPositionsRequest, StepPositionsResponse, StepValidateRequest,
+    StepValidateResponse, StubImplementationCodeRequest, TextDiff,
 };
-use crate::kotlin::{self, Index, Range};
+use crate::kotlin::{self, Entry, Index, Range};
 use crate::library;
 use crate::log::Log;
+use crate::refactor;
 use crate::stub;
 
 /// How often the runner looks whether the daemon that started it is gone.
@@ -194,6 +199,104 @@ impl Service {
                     .is_some_and(|file| index.has_source(package, file))
             })
             .collect()
+    }
+
+    /// The edits to the Kotlin function that implements the step `old` that
+    /// rename it to `new` ([`refactor`]); else why it is not renamed.
+    fn rename(
+        &self,
+        old: &ProtoStepValue,
+        new: &ProtoStepValue,
+        positions: &[ParameterPosition],
+    ) -> Result<FileChanges, String> {
+        let library = self.library();
+        let in_library = |value: &str| library.iter().find(|step| step.value == value);
+        if let Some(step) = in_library(&old.step_value) {
+            return Err(format!(
+                "this step is implemented in a library, {} (class {}), and a library's \
+                 steps are not renamed",
+                step.container.display(),
+                step.class
+            ));
+        }
+        let mut index = self.index();
+        let root = index.root().to_path_buf();
+        let relative = |entry: &Entry| {
+            entry
+                .file
+                .strip_prefix(&root)
+                .unwrap_or(&entry.file)
+                .to_path_buf()
+        };
+        let place = |entry: &Entry| {
+            format!(
+                "{}:{}",
+                relative(entry).display(),
+                entry.function.start.line + 1
+            )
+        };
+        let entries: Vec<Entry> = index.steps().named(&old.step_value).cloned().collect();
+        let entry = match entries.as_slice() {
+            [] => return Err("no Kotlin function of the project implements this step".into()),
+            [entry] => entry,
+            _ => {
+                let places: Vec<String> = entries.iter().map(place).collect();
+                return Err(format!(
+                    "the step is implemented more than once ({}), so it is not renamed",
+                    places.join(", ")
+                ));
+            }
+        };
+        if entry.has_alias {
+            return Err(format!(
+                "the step's function at {} has several texts, and a step with aliases is not \
+                 renamed",
+                place(entry)
+            ));
+        }
+        if new.step_value != old.step_value {
+            if let Some(taken) = index.steps().named(&new.step_value).next() {
+                return Err(format!(
+                    "\"{}\" is already implemented at {}, so the step is not renamed to it",
+                    taken.text,
+                    place(taken)
+                ));
+            }
+            if let Some(step) = in_library(&new.step_value) {
+                return Err(format!(
+                    "\"{}\" is already implemented in a library, {} (class {}), so the step is \
+                     not renamed to it",
+                    step.text,
+                    step.container.display(),
+                    step.class
+                ));
+            }
+        }
+        let source = index
+            .text(&entry.file)
+            .ok_or_else(|| format!("{} cannot be read", relative(entry).display()))?;
+        let positions: Vec<(i32, i32)> = positions
+            .iter()
+            .map(|position| (position.old_position, position.new_position))
+            .collect();
+        let rename = refactor::Rename {
+            text: &new.parameterized_step_value,
+            names: &new.parameters,
+            positions: &positions,
+            old_count: old.parameters.len(),
+        };
+        let edits = refactor::edits(entry, &source, &rename, &relative(entry))?;
+        Ok(FileChanges {
+            file_name: entry.file.to_string_lossy().into_owned(),
+            diffs: edits
+                .into_iter()
+                .map(|edit| TextDiff {
+                    span: Some(span(edit.range)),
+                    content: edit.text,
+                })
+                .collect(),
+            ..Default::default()
+        })
     }
 
     fn answered(&self, what: &str, started: Instant) {
@@ -483,30 +586,42 @@ impl Runner for Service {
         &self,
         request: Request<RefactorRequest>,
     ) -> Result<Response<RefactorResponse>, Status> {
-        let value = request
-            .into_inner()
-            .old_step_value
-            .map(|value| value.step_value)
-            .unwrap_or_default();
-        if let Some(step) = self.library().iter().find(|step| step.value == value) {
-            let error = format!(
-                "this step is implemented in a library, {} (class {}), and a library's \
-                 steps are not renamed",
-                step.container.display(),
-                step.class
-            );
-            self.log
-                .line(&format!("runner: Refactor {value:?}: refused: {error}"));
-            return Ok(Response::new(RefactorResponse {
-                success: false,
-                error,
-                ..Default::default()
-            }));
-        }
-        self.log.line("runner: Refactor: not done here");
-        Err(Status::unimplemented(
-            "Gauge for Kotlin does not rename steps in Kotlin files yet, so the step is not renamed",
-        ))
+        let started = Instant::now();
+        let request = request.into_inner();
+        let old = request.old_step_value.unwrap_or_default();
+        let new = request.new_step_value.unwrap_or_default();
+        let response = match self.rename(&old, &new, &request.param_positions) {
+            Ok(changes) => {
+                self.answered(
+                    &format!(
+                        "Refactor {:?} to {:?}: {} edits in {}",
+                        old.step_value,
+                        new.step_value,
+                        changes.diffs.len(),
+                        changes.file_name
+                    ),
+                    started,
+                );
+                RefactorResponse {
+                    success: true,
+                    error: String::new(),
+                    files_changed: vec![changes.file_name.clone()],
+                    file_changes: vec![changes],
+                }
+            }
+            Err(error) => {
+                self.log.line(&format!(
+                    "runner: Refactor {:?}: refused: {error}",
+                    old.step_value
+                ));
+                RefactorResponse {
+                    success: false,
+                    error,
+                    ..Default::default()
+                }
+            }
+        };
+        Ok(Response::new(response))
     }
 
     async fn kill(&self, _: Request<KillProcessRequest>) -> Result<Response<Empty>, Status> {

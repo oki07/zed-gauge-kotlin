@@ -13,6 +13,9 @@
 //! its texts gets an error on its parameter list for that text, as Gauge's
 //! Java runner fails the step when it runs it.
 //!
+//! Where a text written with string literals alone is, and where each of
+//! the function's parameters is, are kept for a rename ([`crate::refactor`]).
+//!
 //! The annotation is recognised by its full name, `com.thoughtworks.gauge.Step`,
 //! or by a simple name that an import gives it, also through an alias and
 //! inside `@[...]`. The function may be in any class or object or at top
@@ -63,6 +66,35 @@ pub struct Entry {
     pub aliases: Vec<String>,
     /// The annotation gives several texts.
     pub has_alias: bool,
+    /// Where the text is written, when it is written with string literals
+    /// alone, which a rename can replace.
+    pub literal: Option<Literal>,
+    /// The function's parameters, when they are known.
+    pub parameters: Option<ParameterList>,
+}
+
+/// A step text written with string literals alone: one, or several joined
+/// with `+`, without a template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Literal {
+    pub range: Range,
+    /// It is one raw string, `"""..."""`.
+    pub raw: bool,
+}
+
+/// A step function's list of parameters, as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParameterList {
+    /// Between its parentheses.
+    pub inside: Range,
+    /// Each parameter, from its modifiers to its default value.
+    pub items: Vec<Parameter>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parameter {
+    pub range: Range,
+    pub name: String,
 }
 
 /// What is marked in a source: an annotation whose text cannot be read, or
@@ -426,8 +458,9 @@ struct Constant {
 #[derive(Debug)]
 struct Annotation {
     scope: Vec<String>,
-    /// One per text; several for aliases.
-    texts: Vec<Expr>,
+    /// One per text; several for aliases. Each with where it is written
+    /// when it is written with literals alone.
+    texts: Vec<(Expr, Option<Literal>)>,
     has_alias: bool,
     range: Range,
     function: Range,
@@ -438,10 +471,11 @@ struct Annotation {
 
 /// A step function's parameters, as many as Gauge's Java runner passes it,
 /// and where their list is written, its parentheses included.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Parameters {
     count: usize,
     list: Range,
+    written: ParameterList,
 }
 
 #[derive(Debug, Clone)]
@@ -452,6 +486,17 @@ enum Expr {
     Join(Vec<Expr>),
     /// Why it is not read.
     Unread(String),
+}
+
+impl Expr {
+    /// Whether it is text alone, with no name in it.
+    fn literal_only(&self) -> bool {
+        match self {
+            Expr::Text(_) => true,
+            Expr::Join(parts) => parts.iter().all(Expr::literal_only),
+            Expr::Name(_) | Expr::Unread(_) => false,
+        }
+    }
 }
 
 impl Facts {
@@ -670,7 +715,7 @@ impl Reader<'_> {
                 let (texts, has_alias) = match arguments {
                     Some(arguments) => self.texts(arguments),
                     None => (
-                        vec![Expr::Unread("the annotation gives no text".into())],
+                        vec![(Expr::Unread("the annotation gives no text".into()), None)],
                         false,
                     ),
                 };
@@ -687,7 +732,7 @@ impl Reader<'_> {
                         start: whole.start,
                         end: name.map_or(whole.end, |name| self.range(name).end),
                     },
-                    parameters: parameters.filter(|_| at < own),
+                    parameters: parameters.clone().filter(|_| at < own),
                 });
             }
         }
@@ -704,12 +749,49 @@ impl Reader<'_> {
         if list.has_error() {
             return None;
         }
+        // Each parameter is what lies between the list's parentheses and
+        // commas: its modifiers, itself and its default value.
+        let mut items = Vec::new();
+        let mut inside = (list.start_position(), list.end_position());
+        let mut part: Vec<Node> = Vec::new();
+        for child in children(list) {
+            match child.kind() {
+                "(" => inside.0 = child.end_position(),
+                "," | ")" => {
+                    if child.kind() == ")" {
+                        inside.1 = child.start_position();
+                    }
+                    let parameter = part.iter().find(|n| n.kind() == "parameter");
+                    if let (Some(first), Some(last), Some(parameter)) =
+                        (part.first(), part.last(), parameter)
+                    {
+                        let name = named_children(*parameter)
+                            .find(|n| n.kind() == "simple_identifier")
+                            .map_or("", |name| self.source(name));
+                        items.push(Parameter {
+                            range: Range {
+                                start: self.position(first.start_position()),
+                                end: self.position(last.end_position()),
+                            },
+                            name: name.to_string(),
+                        });
+                    }
+                    part.clear();
+                }
+                _ if child.is_extra() => {}
+                _ => part.push(child),
+            }
+        }
         Some(Parameters {
-            // Not every child: a default value is one too.
-            count: named_children(list)
-                .filter(|n| n.kind() == "parameter")
-                .count(),
+            count: items.len(),
             list: self.range(list),
+            written: ParameterList {
+                inside: Range {
+                    start: self.position(inside.0),
+                    end: self.position(inside.1),
+                },
+                items,
+            },
         })
     }
 
@@ -732,7 +814,7 @@ impl Reader<'_> {
 
     /// The texts an annotation's arguments give, and whether they are
     /// aliases.
-    fn texts(&self, arguments: Node) -> (Vec<Expr>, bool) {
+    fn texts(&self, arguments: Node) -> (Vec<(Expr, Option<Literal>)>, bool) {
         let mut texts = Vec::new();
         for argument in named_children(arguments).filter(|n| n.kind() == "value_argument") {
             let parts: Vec<Node> = named_children(argument).collect();
@@ -740,24 +822,35 @@ impl Reader<'_> {
                 [value] => *value,
                 [name, value] if self.source(*name) == "value" => *value,
                 _ => {
-                    texts.push(Expr::Unread(format!(
-                        "the argument {} is not read",
-                        self.quote(argument)
-                    )));
+                    texts.push((
+                        Expr::Unread(format!("the argument {} is not read", self.quote(argument))),
+                        None,
+                    ));
                     continue;
                 }
             };
             if value.kind() == "collection_literal" {
-                texts.extend(named_children(value).map(|text| self.expr(text)));
+                texts.extend(named_children(value).map(|text| self.text(text)));
             } else {
-                texts.push(self.expr(value));
+                texts.push(self.text(value));
             }
         }
         if texts.is_empty() {
-            texts.push(Expr::Unread("the annotation gives no text".into()));
+            texts.push((Expr::Unread("the annotation gives no text".into()), None));
         }
         let has_alias = texts.len() > 1;
         (texts, has_alias)
+    }
+
+    /// A step text, and where it is written when it is written with string
+    /// literals alone.
+    fn text(&self, node: Node) -> (Expr, Option<Literal>) {
+        let expr = self.expr(node);
+        let literal = expr.literal_only().then(|| Literal {
+            range: self.range(node),
+            raw: node.kind() == "string_literal" && self.source(node).starts_with("\"\"\""),
+        });
+        (expr, literal)
     }
 
     fn expr(&self, node: Node) -> Expr {
@@ -922,10 +1015,14 @@ fn resolve(files: &BTreeMap<PathBuf, Facts>) -> Steps {
     for (file, facts) in files {
         for annotation in &facts.annotations {
             let mut aliases = Vec::new();
+            let mut literals = Vec::new();
             let mut unread = None;
-            for text in &annotation.texts {
+            for (text, literal) in &annotation.texts {
                 match resolver.text(facts, &annotation.scope, text, &mut Vec::new()) {
-                    Ok(text) => aliases.push(text),
+                    Ok(text) => {
+                        aliases.push(text);
+                        literals.push(*literal);
+                    }
                     Err(why) => {
                         unread.get_or_insert(why);
                     }
@@ -942,9 +1039,9 @@ fn resolve(files: &BTreeMap<PathBuf, Facts>) -> Steps {
                     severity: Severity::Warning,
                 });
             }
-            for text in &aliases {
+            for (text, literal) in aliases.iter().zip(literals) {
                 let (value, expected) = parameterize(text);
-                if let Some(parameters) = annotation.parameters
+                if let Some(parameters) = &annotation.parameters
                     && parameters.count != expected
                 {
                     // As Gauge's IntelliJ plugin words it: found is the
@@ -967,6 +1064,11 @@ fn resolve(files: &BTreeMap<PathBuf, Facts>) -> Steps {
                     head: annotation.head,
                     aliases: aliases.clone(),
                     has_alias: annotation.has_alias,
+                    literal,
+                    parameters: annotation
+                        .parameters
+                        .as_ref()
+                        .map(|parameters| parameters.written.clone()),
                 });
             }
         }

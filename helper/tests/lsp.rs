@@ -1696,3 +1696,142 @@ fn a_quick_fix_adds_a_concept_heading_to_a_concept_file_as_the_editor_has_it() {
     drop(input);
     assert!(helper.wait().unwrap().success());
 }
+
+/// A `gauge` that renames as Gauge's daemon answers a rename: with the
+/// edits in `rename.json` in the project's folder, its `ID` replaced by the
+/// request's id.
+const RENAMING_GAUGE: &str = r#"#!/bin/sh
+[ "$1" = --version ] && exit 0
+answer() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"
+}
+length=0
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  case "$line" in
+    Content-Length:*) length=${line#Content-Length: } ;;
+    "")
+      body=$(dd bs=1 count="$length" 2>/dev/null)
+      printf '%s\n' "$body" >> received
+      id=$(printf '%s' "$body" | sed -n -E 's/.*"id":([0-9]+).*/\1/p')
+      case "$body" in
+        *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{\"renameProvider\":true}}}" ;;
+        *'"method":"textDocument/rename"'*) answer "$(sed -e "s/\"ID\"/$id/" rename.json)" ;;
+      esac ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_step_is_renamed_from_its_whole_text_and_only_while_every_specification_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir_all(project.join("specs")).unwrap();
+    fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
+    let saved = "# A\n\n## B\n\n  * Pack the books 📚 into <box>\n* Pay\n";
+    fs::write(project.join("specs/a.spec"), saved).unwrap();
+    let spec = format!("file://{}/specs/a.spec", project.display());
+    // As Gauge answers: the indented step ends short of its line, and its
+    // length counts the emoji in bytes.
+    fs::write(
+        project.join("rename.json"),
+        serde_json::json!({"jsonrpc": "2.0", "id": "ID", "result": {"changes": {&spec: [
+            {"range": {"start": {"line": 4, "character": 0}, "end": {"line": 4, "character": 34}},
+             "newText": "* Pack the books 📚 into the <box>"}]}}})
+        .to_string(),
+    )
+    .unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("gauge"), RENAMING_GAUGE).unwrap();
+    fs::set_permissions(bin.join("gauge"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut helper = Command::new(HELPER)
+        .arg("lsp")
+        .current_dir(&project)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = helper.stdin.take().unwrap();
+    let mut output = BufReader::new(helper.stdout.take().unwrap());
+    let mut send = |message: serde_json::Value| {
+        input.write_all(&frame(&message.to_string())).unwrap();
+        input.flush().unwrap();
+    };
+    // The answer to the request `id`, and the messages shown before it.
+    let mut answer = |id: u64| {
+        let mut shown = Vec::new();
+        loop {
+            let message: serde_json::Value =
+                serde_json::from_str(&read_frame(&mut output)).unwrap();
+            if message["method"] == "window/showMessage" {
+                shown.push(message["params"]["message"].clone());
+            }
+            if message["id"] == id && message.get("method").is_none() {
+                return (message, shown);
+            }
+        }
+    };
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                            "params": {"capabilities": {}}}),
+    );
+    assert_eq!(
+        answer(1).0["result"]["capabilities"]["renameProvider"],
+        serde_json::json!({"prepareProvider": true})
+    );
+    let edited = |text: &str, version: u64| {
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": spec, "version": version},
+            "contentChanges": [{"text": text}]}})
+    };
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": spec, "languageId": "gauge", "version": 0, "text": saved}}}),
+    );
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/prepareRename",
+                            "params": {"textDocument": {"uri": spec},
+                                       "position": {"line": 4, "character": 9}}}),
+    );
+    assert_eq!(
+        answer(2).0["result"],
+        serde_json::json!({"start": {"line": 4, "character": 4},
+                           "end": {"line": 4, "character": 32}})
+    );
+    let rename = |id: u64| {
+        serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/rename",
+                            "params": {"textDocument": {"uri": spec},
+                                       "position": {"line": 4, "character": 4},
+                                       "newName": "Pack the books 📚 into the <box>"}})
+    };
+    send(edited(&format!("{saved}* Wait\n"), 1));
+    send(rename(3));
+    let message = "Save specs/a.spec first: Gauge renames a step in the specifications and \
+                   concepts as they are saved.";
+    let (refused, shown) = answer(3);
+    assert_eq!(
+        refused["error"],
+        serde_json::json!({"code": -32803, "message": message})
+    );
+    assert_eq!(shown, [message]);
+    send(edited(saved, 2));
+    send(rename(4));
+    assert_eq!(
+        answer(4).0["result"]["changes"][&spec],
+        serde_json::json!([
+            {"range": {"start": {"line": 4, "character": 0}, "end": {"line": 4, "character": 32}},
+             "newText": "* Pack the books 📚 into the <box>"}])
+    );
+    drop(input);
+    assert!(helper.wait().unwrap().success());
+    let received = fs::read_to_string(project.join("received")).unwrap();
+    assert!(!received.contains("prepareRename"), "{received}");
+    assert_eq!(
+        received.matches("textDocument/rename").count(),
+        1,
+        "{received}"
+    );
+}

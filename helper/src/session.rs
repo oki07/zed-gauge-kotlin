@@ -98,6 +98,13 @@ impl Session {
         self.documents.get(uri)?.text.as_str()
     }
 
+    /// Every document the editor has open, its URI and its latest text.
+    pub fn documents(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.documents
+            .iter()
+            .filter_map(|(uri, document)| Some((uri.as_str(), document.text.as_str()?)))
+    }
+
     /// The URI and the latest text of the document the editor has open for
     /// the file `path`.
     pub fn open_file(&self, path: &Path) -> Option<(&str, &str)> {

@@ -12,17 +12,20 @@
 //! diagnostic the daemon ends on line -1, which the editor would refuse
 //! with every other diagnostic of its file ([`ranges`]); the code lenses
 //! that run or debug a specification, which Zed cannot carry out, left
-//! out ([`lenses`]); an answer to a code action request with the caret in
-//! a parameter, which gets the helper's own action ([`convert`]), and one
-//! on a step that has no implementation, whose Gauge command is replaced by
-//! the helper's quick fixes ([`implement`]); and the daemon's answer to
-//! `initialize`, which also
-//! declares the folding ranges and the references that the helper gives
-//! itself ([`folding`], [`references`]), and the command of its quick
-//! fixes. The log shows each as received and
-//! as passed on. Requests for folding ranges, and the editor's requests
-//! about a Kotlin document, are answered by the helper and do not reach the
-//! daemon. A request for references, also in a Kotlin document, is answered
+//! out ([`lenses`]); an answer to a rename, whose edits to specifications
+//! and concepts end where the step ends as written ([`rename`]); an answer
+//! to a code action request with the caret in a parameter, which gets the
+//! helper's own action ([`convert`]), and one on a step that has no
+//! implementation, whose Gauge command is replaced by the helper's quick
+//! fixes ([`implement`]); and the daemon's answer to `initialize`, which
+//! also declares the folding ranges, the references and the preparation of
+//! a rename that the helper gives itself ([`folding`], [`references`],
+//! [`rename`]), and the command of its quick fixes. The log shows each as
+//! received and as passed on. Requests for folding ranges and to prepare a
+//! rename, and the editor's requests about a Kotlin document, are answered
+//! by the helper and do not reach the daemon, nor does a rename while a
+//! specification or a concept is not saved, which the helper refuses. A
+//! request for references, also in a Kotlin document, is answered
 //! by the helper from what it asks the daemon itself, under ids of its own
 //! whose answers the editor does not get; so is the command of the quick
 //! fixes, which also asks the editor to open a file and to edit it.
@@ -74,6 +77,7 @@ use crate::library::{self, Told};
 use crate::log::Log;
 use crate::ranges;
 use crate::references;
+use crate::rename;
 use crate::router::{path_of, uri_of};
 use crate::session::{REPLAY_INITIALIZE_ID, SERVER_CANCELLED, Session};
 use crate::version;
@@ -706,11 +710,10 @@ fn from_editor_one(
         log.line(&format!("zed -> helper {}", logged(&message.body)));
         return;
     }
-    let answer = kotlin_files::answer(&value).or_else(|| {
-        folding::answer(&value, |uri| {
-            lock(&shared.state).session.text(uri).map(str::to_string)
-        })
-    });
+    let text_of = |uri: &str| lock(&shared.state).session.text(uri).map(str::to_string);
+    let answer = kotlin_files::answer(&value)
+        .or_else(|| folding::answer(&value, text_of))
+        .or_else(|| rename::prepare(&value, text_of));
     match answer {
         Some(answer) => {
             log.line(&format!("zed -> helper {}", logged(&message.body)));
@@ -722,6 +725,19 @@ fn from_editor_one(
             log.line(&format!("zed -> helper {}", logged(&message.body)));
             find_uses(shared, kotlin, to_editor, value.clone(), log);
         }
+        None if value["method"] == "textDocument/rename"
+            && value.get("id").is_some()
+            && let unsaved = unsaved(shared)
+            && !unsaved.is_empty() =>
+        {
+            log.line(&format!("zed -> helper {}", logged(&message.body)));
+            let (answer, shown) = rename::refused(&value, &unsaved);
+            for message in [shown, answer] {
+                if let Err(error) = send(to_editor, &message, "helper -> zed", log) {
+                    log.line(&format!("writing to the editor failed: {error}"));
+                }
+            }
+        }
         None if value["method"] == "workspace/executeCommand"
             && value.get("id").is_some()
             && implement::COMMANDS.contains(&value["params"]["command"].as_str().unwrap_or("")) =>
@@ -732,6 +748,13 @@ fn from_editor_one(
         None => pass_to_daemon(shared, message, log),
     }
     kotlin.note(&value, to_editor);
+}
+
+/// The specifications and concepts the editor has open whose text is not
+/// their file's ([`rename`]).
+fn unsaved(shared: &Shared) -> Vec<String> {
+    let state = lock(&shared.state);
+    rename::unsaved(state.session.documents(), &shared.project)
 }
 
 /// Answers the editor's request for references, away from its other
@@ -1025,6 +1048,22 @@ fn pass_on(
         && folding::declare(&mut answer)
         && references::declare(&mut answer)
         && implement::declare(&mut answer)
+        && rename::declare(&mut answer)
+    {
+        log.line(&format!(
+            "gauge -> helper {} (answered in {} ms)",
+            logged(&message.body),
+            request.waited().as_millis()
+        ));
+        return send(output, &answer, "helper -> zed", log);
+    }
+    if let Some(request) = &answered
+        && request.method == "textDocument/rename"
+        && let Ok(mut answer) = serde_json::from_slice::<Value>(&message.body)
+        && rename::answer(&mut answer, |uri| {
+            let open = lock(&shared.state).session.text(uri).map(str::to_string);
+            open.or_else(|| std::fs::read_to_string(path_of(uri)?).ok())
+        })
     {
         log.line(&format!(
             "gauge -> helper {} (answered in {} ms)",

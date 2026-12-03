@@ -17,8 +17,9 @@ use gauge_messages::cache_file_request::FileStatus;
 use gauge_messages::runner_client::RunnerClient;
 use gauge_messages::step_validate_response::ErrorType;
 use gauge_messages::{
-    CacheFileRequest, Empty, KillProcessRequest, ProtoStepValue, StepNameRequest, StepNamesRequest,
-    StepPositionsRequest, StepValidateRequest, StubImplementationCodeRequest,
+    CacheFileRequest, Empty, KillProcessRequest, ParameterPosition, ProtoStepValue,
+    RefactorRequest, RefactorResponse, StepNameRequest, StepNamesRequest, StepPositionsRequest,
+    StepValidateRequest, StubImplementationCodeRequest,
 };
 use tonic::transport::Channel;
 
@@ -382,6 +383,141 @@ fn cached(file: &Path, status: FileStatus, content: &str) -> CacheFileRequest {
         is_closed: false,
         status: status.into(),
     }
+}
+
+const WORDS: &str = "package example\n\nimport com.thoughtworks.gauge.Step\n\n\
+                     class Words {\n    @Step(\"The word <word> has <count> vowels.\")\n    \
+                     fun vowels(word: String, count: Int) {\n    }\n\n    \
+                     @Step(\"Write <text>\")\n    fun write(text: String) {\n    }\n}\n";
+
+/// A step's value as Gauge gives it: `text` with its parameters as `{}`,
+/// `text` itself, and the parameters' names.
+fn value_of(text: &str) -> ProtoStepValue {
+    let mut value = String::new();
+    let mut parameters = Vec::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('<') {
+        let (name, after) = after.split_once('>').unwrap();
+        value.push_str(before);
+        value.push_str("{}");
+        parameters.push(name.to_string());
+        rest = after;
+    }
+    value.push_str(rest);
+    ProtoStepValue {
+        step_value: value,
+        parameterized_step_value: text.into(),
+        parameters,
+    }
+}
+
+async fn rename(
+    runner: &mut RunnerClient<Channel>,
+    old: &str,
+    new: &str,
+    positions: &[(i32, i32)],
+) -> RefactorResponse {
+    runner
+        .refactor(RefactorRequest {
+            old_step_value: Some(value_of(old)),
+            new_step_value: Some(value_of(new)),
+            param_positions: positions
+                .iter()
+                .map(|&(old_position, new_position)| ParameterPosition {
+                    old_position,
+                    new_position,
+                })
+                .collect(),
+            save_changes: false,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+}
+
+#[tokio::test]
+async fn renames_a_step_in_the_kotlin_function_that_implements_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let words = project.join("src/test/kotlin/example/Words.kt");
+    fs::write(&words, WORDS).unwrap();
+    let (mut child, port) = start(Command::new(HELPER).arg("runner"), &project);
+    let mut runner = connect(port).await;
+
+    let renamed = rename(
+        &mut runner,
+        "The word <word> has <count> vowels.",
+        "<count> vowels are in the word <word>.",
+        &[(1, 0), (0, 1)],
+    )
+    .await;
+    assert!(renamed.success, "{}", renamed.error);
+    assert_eq!(renamed.files_changed, [words.to_string_lossy()]);
+    let changes = &renamed.file_changes[0];
+    assert_eq!(changes.file_name, words.to_string_lossy());
+    // Lines from 1, as Gauge's runners give them; characters in UTF-16 code
+    // units, which Gauge passes on to the editor.
+    let diffs: Vec<_> = changes
+        .diffs
+        .iter()
+        .map(|diff| {
+            let span = diff.span.unwrap();
+            (
+                span.start,
+                span.start_char,
+                span.end,
+                span.end_char,
+                diff.content.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        diffs,
+        [
+            (6, 10, 6, 47, "\"<count> vowels are in the word <word>.\""),
+            (7, 15, 7, 27, "count: Int"),
+            (7, 29, 7, 39, "word: String"),
+        ]
+    );
+    // Nothing is written: the editor applies the edits.
+    assert_eq!(fs::read_to_string(&words).unwrap(), WORDS);
+
+    let refused = |response: &RefactorResponse| {
+        assert!(!response.success);
+        assert!(response.file_changes.is_empty());
+        response.error.clone()
+    };
+    let taken = rename(
+        &mut runner,
+        "The word <word> has <count> vowels.",
+        "Write <text>",
+        &[(0, 0)],
+    )
+    .await;
+    assert_eq!(
+        refused(&taken),
+        "\"Write <text>\" is already implemented at src/test/kotlin/example/Words.kt:10, so the \
+         step is not renamed to it"
+    );
+    let twice = rename(&mut runner, "Twice", "Once", &[]).await;
+    assert_eq!(
+        refused(&twice),
+        "the step is implemented more than once (src/test/kotlin/example/Steps.kt:12, \
+         src/test/kotlin/example/Steps.kt:16), so it is not renamed"
+    );
+    let aliases = rename(&mut runner, "Hello <name>", "Hi <name>", &[(0, 0)]).await;
+    assert_eq!(
+        refused(&aliases),
+        "the step's function at src/test/kotlin/example/Steps.kt:8 has several texts, and a \
+         step with aliases is not renamed"
+    );
+    let missing = rename(&mut runner, "Nobody", "Somebody", &[]).await;
+    assert_eq!(
+        refused(&missing),
+        "no Kotlin function of the project implements this step"
+    );
+    let _ = runner.kill(KillProcessRequest {}).await;
+    child.wait().unwrap();
 }
 
 /// Whether the runner knows the step `text`.
