@@ -267,11 +267,14 @@ the list closes and Enter does what it does without one. It closes as
 well once what you typed is one of the values exactly, also when a
 longer value begins with it; a value that only begins a longer one keeps
 that one listed. Taking a value, with Enter or Tab, puts it between the
-quotes, with the caret after the closing one. Inside a value already there, open the list with `editor:
-show completions` (see [above](#completing-a-step)); it is narrowed by the
-part of the value before the caret, and the value taken replaces the
-whole of it. A quote typed in front of a word gets no closing one; a
-value taken there is put in with its closing quote, in front of the word.
+quotes, with the caret after the closing one. Inside a value already
+there, open the list with `editor: show completions` (see
+[above](#completing-a-step)); it is narrowed by the part of the value
+before the caret, and the value taken replaces the whole of it. At the
+end of a value that the file has, the command opens no list, as that
+value is typed in full. A quote typed in front of a word gets no closing
+one; a value taken there is put in with its closing quote, in front of
+the word.
 
 Gauge reads the values from the file as last saved: a value typed since
 is listed once the file is saved. Values of other files and of table
