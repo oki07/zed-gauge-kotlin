@@ -17,9 +17,9 @@
 //! itself ([`folding`], [`references`]). The log shows each as received and
 //! as passed on. Requests for folding ranges, and the editor's requests
 //! about a Kotlin document, are answered by the helper and do not reach the
-//! daemon. A request for references is answered by the helper from what it
-//! asks the daemon itself, under ids of its own whose answers the editor
-//! does not get.
+//! daemon. A request for references, also in a Kotlin document, is answered
+//! by the helper from what it asks the daemon itself, under ids of its own
+//! whose answers the editor does not get.
 //!
 //! When the daemon stops without the editor having asked it to, the helper
 //! answers the requests it left unanswered with an error, starts it again
@@ -672,12 +672,12 @@ fn from_editor(
 }
 
 /// Handles one of the editor's messages: answers a request about a Kotlin
-/// document, and one for folding ranges, itself, and passes anything else
-/// to the daemon. Notes what the message changes in the project's Kotlin
-/// files.
+/// document, and one for folding ranges or references, itself, and passes
+/// anything else to the daemon. Notes what the message changes in the
+/// project's Kotlin files.
 fn from_editor_one(
     shared: &Arc<Shared>,
-    kotlin: &KotlinFiles,
+    kotlin: &Arc<KotlinFiles>,
     to_editor: &mut ToEditor,
     message: &Message,
     log: &Log,
@@ -700,7 +700,7 @@ fn from_editor_one(
         }
         None if value["method"] == "textDocument/references" && value.get("id").is_some() => {
             log.line(&format!("zed -> helper {}", logged(&message.body)));
-            find_uses(shared, to_editor, value.clone(), log);
+            find_uses(shared, kotlin, to_editor, value.clone(), log);
         }
         None => pass_to_daemon(shared, message, log),
     }
@@ -708,8 +708,16 @@ fn from_editor_one(
 }
 
 /// Answers the editor's request for references, away from its other
-/// messages, with what the helper asks the daemon ([`references`]).
-fn find_uses(shared: &Arc<Shared>, to_editor: &ToEditor, request: Value, log: &Log) {
+/// messages, with what the helper asks the daemon ([`references`]); in a
+/// Kotlin document, for the texts of the step function there.
+fn find_uses(
+    shared: &Arc<Shared>,
+    kotlin: &Arc<KotlinFiles>,
+    to_editor: &ToEditor,
+    request: Value,
+    log: &Log,
+) {
+    let kotlin = Arc::clone(kotlin);
     let shared = Arc::clone(shared);
     let mut to_editor = to_editor.clone();
     let log = log.clone();
@@ -719,7 +727,11 @@ fn find_uses(shared: &Arc<Shared>, to_editor: &ToEditor, request: Value, log: &L
             log: &log,
         };
         let id = &request["id"];
-        let answer = match references::uses(&mut daemon, &request["params"]) {
+        let uses = match kotlin.values_at(&request["params"]) {
+            Some(values) => references::uses_of(&mut daemon, &values),
+            None => references::uses(&mut daemon, &request["params"]),
+        };
+        let answer = match uses {
             Some(uses) => json!({"jsonrpc": "2.0", "id": id, "result": uses}),
             None => json!({"jsonrpc": "2.0", "id": id, "error": {
                 "code": SERVER_CANCELLED,

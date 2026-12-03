@@ -29,7 +29,7 @@ const BUILD_OUTPUTS: [&str; 4] = ["build", "target", "out", "node_modules"];
 
 /// A position as the language server protocol counts it: line from 0, and
 /// character in UTF-16 code units from the start of the line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
     pub line: usize,
     pub character: usize,
@@ -51,6 +51,10 @@ pub struct Entry {
     pub file: PathBuf,
     /// The function, from its first annotation to its end.
     pub function: Range,
+    /// The function from its first annotation to the end of its name: where
+    /// a place in the function is the function itself, not one of its
+    /// parameters, its type or its body.
+    pub head: Range,
     /// Every text of the annotation that could be read.
     pub aliases: Vec<String>,
     /// The annotation gives several texts.
@@ -219,6 +223,17 @@ impl Index {
             .collect()
     }
 
+    /// The values of the step function at `at` in the source at `path`, one
+    /// for each of its texts: of the function whose annotations or name
+    /// hold `at`, the end of the name included.
+    pub fn values_at(&mut self, path: &Path, at: Position) -> Vec<String> {
+        self.steps_in(path)
+            .into_iter()
+            .filter(|entry| entry.head.start <= at && at <= entry.head.end)
+            .map(|entry| entry.value)
+            .collect()
+    }
+
     pub fn files(&self) -> impl Iterator<Item = &Path> {
         self.files.keys().map(PathBuf::as_path)
     }
@@ -329,6 +344,7 @@ struct Annotation {
     has_alias: bool,
     range: Range,
     function: Range,
+    head: Range,
 }
 
 #[derive(Debug, Clone)]
@@ -558,12 +574,18 @@ impl Reader<'_> {
                     ),
                 };
                 let range = if uses.len() == 1 { annotation } else { *used };
+                let whole = self.range(function);
+                let name = named_children(function).find(|n| n.kind() == "simple_identifier");
                 self.facts.annotations.push(Annotation {
                     scope: scope.to_vec(),
                     texts,
                     has_alias,
                     range: self.first_line_range(range),
-                    function: self.range(function),
+                    function: whole,
+                    head: Range {
+                        start: whole.start,
+                        end: name.map_or(whole.end, |name| self.range(name).end),
+                    },
                 });
             }
         }
@@ -806,6 +828,7 @@ fn resolve(files: &BTreeMap<PathBuf, Facts>) -> Steps {
                     value: step_value(text),
                     file: file.clone(),
                     function: annotation.function,
+                    head: annotation.head,
                     aliases: aliases.clone(),
                     has_alias: annotation.has_alias,
                 });
@@ -1088,6 +1111,36 @@ mod tests {
                 character: 1
             }
         );
+    }
+
+    #[test]
+    fn the_values_at_a_place_are_those_of_the_function_whose_annotations_or_name_hold_it() {
+        let (root, mut index) = one("class Steps {\n    \
+             @Step(\"Remember the word <word>\", \"Note the word <word>\")\n    \
+             fun rememberTheWord(word: String) {\n        words += word\n    }\n\n    \
+             @Suppress(\"unused\")\n    @Step(\"Write <text>\")\n    fun write(text: String) {}\n}\n");
+        let file = root.path().join("src/test/kotlin/example/Steps.kt");
+        let mut at = |line, character| index.values_at(&file, Position { line, character });
+        let both = ["Remember the word {}", "Note the word {}"];
+        // The annotation, the start and the end of the name.
+        assert_eq!(at(5, 4), both);
+        assert_eq!(at(6, 8), both);
+        assert_eq!(at(6, 23), both);
+        // A parameter, the body, and between the functions.
+        assert!(at(6, 24).is_empty());
+        assert!(at(7, 8).is_empty());
+        assert!(at(9, 0).is_empty());
+        // Another annotation above the step's, and `fun`, count too.
+        assert_eq!(at(10, 4), ["Write {}"]);
+        assert_eq!(at(12, 4), ["Write {}"]);
+        assert_eq!(at(12, 10), ["Write {}"]);
+        // A file with no step.
+        let other = root.path().join("src/test/kotlin/example/Other.kt");
+        let place = Position {
+            line: 5,
+            character: 4,
+        };
+        assert!(index.values_at(&other, place).is_empty());
     }
 
     #[test]

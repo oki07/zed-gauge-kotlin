@@ -1000,6 +1000,14 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
     fs::write(project.join("manifest.json"), r#"{"Language": "java"}"#).unwrap();
     let concept_text = "# Start\n\n* Go\n\n# Count <a> as <b>\n\n* Go\n";
     fs::write(project.join("specs/c.cpt"), concept_text).unwrap();
+    fs::create_dir_all(project.join("src/test/kotlin")).unwrap();
+    fs::write(
+        project.join("src/test/kotlin/Steps.kt"),
+        "package example\n\nimport com.thoughtworks.gauge.Step\n\nclass Steps {\n    \
+         @Step(\"Remember the word <word>\", \"Note the word <word>\")\n    \
+         fun rememberTheWord(word: String) {\n        println(word)\n    }\n}\n",
+    )
+    .unwrap();
     let uri = |path: &str| format!("file://{}/{path}", project.display());
     let spec = uri("specs/a.spec");
     let kotlin = uri("src/test/kotlin/Steps.kt");
@@ -1120,9 +1128,24 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
     // A line that is not a step.
     send(references(5, 0));
     assert_eq!(answer(5)["result"], json!([]));
+    // In the Kotlin file, on the name of a function with two texts: the
+    // uses of both. On a line of its body: none.
+    let in_kotlin = |id: u64, line: u64, character: u64| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/references",
+               "params": {"textDocument": {"uri": kotlin},
+                          "position": {"line": line, "character": character},
+                          "context": {"includeDeclaration": true}}})
+    };
+    send(in_kotlin(6, 6, 10));
+    assert_eq!(
+        answer(6)["result"],
+        json!([place(&spec, 7), place(&spec, 8)])
+    );
+    send(in_kotlin(7, 7, 10));
+    assert_eq!(answer(7)["result"], json!([]));
     // The daemon stops on the way: the request is answered all the same.
-    send(references(6, 20));
-    assert_eq!(answer(6)["error"]["code"], -32802);
+    send(references(8, 20));
+    assert_eq!(answer(8)["error"]["code"], -32802);
 
     // None of the helper's own requests' answers reached Zed, nor what the
     // daemon logged and showed about their errors.
@@ -1148,6 +1171,31 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
             .iter()
             .any(|m| m["method"] == "textDocument/references"),
         "Gauge declares no references"
+    );
+    // The Kotlin file's texts are the helper's own reading: Gauge was asked
+    // only for their uses.
+    assert!(
+        !received
+            .iter()
+            .any(|m| m["method"] == "textDocument/definition"
+                && m["params"]["textDocument"]["uri"] == kotlin),
+    );
+    let asked: Vec<&Value> = received
+        .iter()
+        .filter(|m| m["method"] == "gauge/stepReferences")
+        .map(|m| &m["params"][0])
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "Fly to {} today",
+            "Remember the word {}",
+            "Note the word {}",
+            "Count {} as {}",
+            "Remember the word {}",
+            "Note the word {}",
+            "Crash {}"
+        ]
     );
     let copy_opened = received
         .iter()

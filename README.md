@@ -177,6 +177,16 @@ step, nothing is listed. Gauge finds the uses in the saved files: save a
 file to have its new steps found, and to have the list show them where
 they now are.
 
+The same works from a Kotlin step function: put the caret on the
+function's name, or on its `@Step` annotation, and choose Find All
+References. Zed lists the uses of each of the function's texts, in the
+specifications and concepts, together with what Zed's Kotlin extension
+finds, such as calls of the function from Kotlin; when there is only one
+place in all, Zed goes straight to it. On a parameter, a type or a line
+of the function's body, only the Kotlin extension answers. Zed asks the
+helper about Kotlin files only when its Kotlin extension is installed;
+without it, specifications and concepts work as before.
+
 Zed also lists a step's uses when go to definition has no place to go
 to, as on a step with no implementation or a library step without
 sources: when a definition finds nothing, Zed looks for references
@@ -221,8 +231,9 @@ along. Write both in the same form, for example by typing the text
 instead of pasting it.
 
 Zed asks the helper about Kotlin files as it asks about specifications
-(completion, code actions, formatting); the helper answers that it has
-nothing to give, so these come from Zed's Kotlin extension alone.
+(completion, code actions, formatting); apart from Find All References
+on a step function, the helper answers that it has nothing to give, so
+these come from Zed's Kotlin extension alone.
 
 ### Completing a step
 

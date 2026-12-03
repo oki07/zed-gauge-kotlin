@@ -1,6 +1,6 @@
-//! Find All References on a step: every use of the step in the project's
-//! specifications and concepts, whatever its parameters' values, as Gauge
-//! finds them.
+//! Find All References on a step, or on a Kotlin step function: every use
+//! of the step in the project's specifications and concepts, whatever its
+//! parameters' values, as Gauge finds them.
 //!
 //! Gauge's language server declares no references. It answers its own
 //! request `gauge/stepReferences` with the uses of a step value, such as
@@ -15,6 +15,12 @@
 //!   method or a concept's heading. A function with several texts has one
 //!   lens for each, and the uses of all of them are given;
 //! - a line that is not a step has no definition, and no uses.
+//!
+//! In a Kotlin file the values are those of the function at the place
+//! asked about, as the helper reads the file ([`crate::kotlin_files`]): of
+//! a function whose annotations or name hold the place, one for each of
+//! its texts, and none elsewhere, so that on a parameter, a type or a line
+//! of the body Zed's Kotlin language server alone answers.
 //!
 //! Gauge gives the lenses of a concept file only while an editor has the
 //! file open, and places a concept by the file as it was last saved. So the
@@ -70,16 +76,25 @@ pub fn declare(answer: &mut Value) -> bool {
     }
 }
 
-/// The result of the editor's `textDocument/references` with `params`: the
-/// places of the uses of the step there, an empty list on a line that is not
-/// a step. `None` when the daemon stopped first.
+/// The result of the editor's `textDocument/references` with `params` in a
+/// specification or a concept: the places of the uses of the step there, an
+/// empty list on a line that is not a step. `None` when the daemon stopped
+/// first.
 pub fn uses(daemon: &mut impl Daemon, params: &Value) -> Option<Value> {
     let definition = daemon.ask(
         "textDocument/definition",
         json!({"textDocument": params["textDocument"], "position": params["position"]}),
     )?;
+    let values = values(daemon, &definition)?;
+    uses_of(daemon, &values)
+}
+
+/// The places of the uses of the step values `values`, such as
+/// `Fly to {} today`, value after value. `None` when the daemon stopped
+/// first.
+pub fn uses_of(daemon: &mut impl Daemon, values: &[String]) -> Option<Value> {
     let mut found = Vec::new();
-    for value in values(daemon, &definition)? {
+    for value in values {
         let answer = daemon.ask("gauge/stepReferences", json!([value]))?;
         if let Some(places) = answer["result"].as_array() {
             found.extend(places.iter().cloned());
@@ -243,7 +258,7 @@ mod tests {
         )
     }
 
-    fn uses_of(value: &str, places: Vec<Value>) -> (&'static str, Value, Value) {
+    fn uses_given(value: &str, places: Vec<Value>) -> (&'static str, Value, Value) {
         (
             "gauge/stepReferences",
             json!([value]),
@@ -264,7 +279,7 @@ mod tests {
                 json!({"error": {"code": 0,
                 "message": "Step implementation not found for step : Fly to {} today"}}),
             ),
-            uses_of("Fly to {} today", both.clone()),
+            uses_given("Fly to {} today", both.clone()),
         ]);
         assert_eq!(uses(&mut daemon, &at(SPEC, 4)), Some(Value::Array(both)));
     }
@@ -287,8 +302,8 @@ mod tests {
                     lens(KOTLIN, 8, "Note the word {}"),
                 ],
             ),
-            uses_of("Remember the word {}", vec![place(SPEC, 7, 27)]),
-            uses_of("Note the word {}", vec![place(SPEC, 8, 22)]),
+            uses_given("Remember the word {}", vec![place(SPEC, 7, 27)]),
+            uses_given("Note the word {}", vec![place(SPEC, 8, 22)]),
         ]);
         assert_eq!(
             uses(&mut daemon, &at(SPEC, 7)),
@@ -306,7 +321,7 @@ mod tests {
         let found = vec![place(SPEC, 18, 37), place(&concept, 9, 36)];
         let mut daemon = Scripted::new(vec![
             definition(SPEC, 18, json!({"result": place(&concept, 4, 18)})),
-            uses_of("Count {} as {}", found.clone()),
+            uses_given("Count {} as {}", found.clone()),
         ]);
         daemon.copy_lenses = vec![(0, "Start"), (4, "Count {} as {}")];
         daemon.missed = 2;
@@ -372,6 +387,33 @@ mod tests {
             json!({"error": {"code": 0, "message": "something else"}}),
         )]);
         assert_eq!(uses(&mut daemon, &at(SPEC, 0)), Some(json!([])));
+    }
+
+    #[test]
+    fn the_uses_of_values_are_those_of_each_value_in_turn() {
+        let mut daemon = Scripted::new(vec![
+            uses_given("Remember the word {}", vec![place(SPEC, 7, 27)]),
+            uses_given("Note the word {}", vec![place(SPEC, 8, 22)]),
+        ]);
+        let values = [
+            "Remember the word {}".to_string(),
+            "Note the word {}".to_string(),
+        ];
+        assert_eq!(
+            uses_of(&mut daemon, &values),
+            Some(json!([place(SPEC, 7, 27), place(SPEC, 8, 22)]))
+        );
+        assert_eq!(
+            daemon.methods(),
+            ["gauge/stepReferences", "gauge/stepReferences"]
+        );
+
+        // No value: Gauge is not asked.
+        let mut daemon = Scripted::new(Vec::new());
+        assert_eq!(uses_of(&mut daemon, &[]), Some(json!([])));
+        assert!(daemon.heard.is_empty());
+        // The daemon stops on the way.
+        assert_eq!(uses_of(&mut daemon, &values), None);
     }
 
     #[test]

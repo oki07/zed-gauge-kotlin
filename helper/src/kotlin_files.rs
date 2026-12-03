@@ -6,7 +6,9 @@
 //! editor also asks about Kotlin documents what it asks about Gauge's
 //! (completion, code actions, formatting, ...): Gauge answers those as if
 //! they were specifications, so the helper answers them itself, with
-//! nothing.
+//! nothing. The exception is references: the uses of a step function's
+//! texts, which the helper finds with Gauge ([`crate::references`]), from
+//! the texts it reads here.
 //!
 //! What Gauge does not say is which `@Step` texts cannot be read: the
 //! helper reads the project's Kotlin sources as the runner does, and
@@ -15,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Instant;
 
@@ -33,9 +35,11 @@ fn is_kotlin(uri: &str) -> bool {
 
 /// The helper's answer to one of the editor's requests about a Kotlin
 /// document: none, as Gauge's language server has none to give. `None` for
-/// any other message.
+/// any other message, and for a request for references.
 pub fn answer(message: &Value) -> Option<Value> {
-    message.get("method")?;
+    if message.get("method")? == "textDocument/references" {
+        return None;
+    }
     let id = message.get("id")?;
     let uri = message["params"]["textDocument"]["uri"].as_str()?;
     is_kotlin(uri).then(|| json!({"jsonrpc": "2.0", "id": id, "result": null}))
@@ -43,6 +47,8 @@ pub fn answer(message: &Value) -> Option<Value> {
 
 pub struct KotlinFiles {
     state: Mutex<State>,
+    /// Told when the sources are read.
+    read: Condvar,
     log: Log,
 }
 
@@ -71,6 +77,7 @@ impl KotlinFiles {
     pub fn start(project: PathBuf, log: Log) -> Arc<KotlinFiles> {
         let files = Arc::new(KotlinFiles {
             state: Mutex::new(State::default()),
+            read: Condvar::new(),
             log,
         });
         thread::spawn({
@@ -88,10 +95,42 @@ impl KotlinFiles {
                     change.apply(&mut index);
                 }
                 state.index = Some(index);
+                files.read.notify_all();
                 files.publish(&mut state);
             }
         });
         files
+    }
+
+    /// The values of the step function at the position `params` names, one
+    /// for each of its texts ([`Index::values_at`]), once the sources are
+    /// read. `None` when the document is not a Kotlin one.
+    pub fn values_at(&self, params: &Value) -> Option<Vec<String>> {
+        let uri = params["textDocument"]["uri"].as_str()?;
+        if !is_kotlin(uri) {
+            return None;
+        }
+        let count = |key: &str| {
+            params["position"][key]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+        };
+        let values = || {
+            let path = path_of(uri)?;
+            let at = Position {
+                line: count("line")?,
+                character: count("character")?,
+            };
+            let mut state = self.lock();
+            while state.index.is_none() {
+                state = self
+                    .read
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            Some(state.index.as_mut()?.values_at(&path, at))
+        };
+        Some(values().unwrap_or_default())
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
