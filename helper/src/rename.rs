@@ -22,7 +22,9 @@
 //!   too far for a step with a table right below it, whose table Gauge
 //!   writes after an empty line. The helper ends each such edit at the end
 //!   of the step as it is written, its table included, as the extension's
-//!   grammar (tree-sitter-gauge) reads it.
+//!   grammar (tree-sitter-gauge) reads it, and never on a later line than
+//!   Gauge's: what the grammar keeps with a step besides its table, such as
+//!   tags below it, is not Gauge's to replace.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -152,13 +154,14 @@ pub fn answer(answer: &mut Value, text_of: impl Fn(&str) -> Option<String>) -> b
         };
         for edit in edits {
             let range = &mut edit["range"];
-            let (Some(line), Some(0)) = (
+            let (Some(line), Some(0), Some(gauge_last)) = (
                 range["start"]["line"].as_u64(),
                 range["start"]["character"].as_u64(),
+                range["end"]["line"].as_u64(),
             ) else {
                 continue;
             };
-            if let Some((last, end)) = step_end(&tree, &text, line) {
+            if let Some((last, end)) = step_end(&tree, &text, line, gauge_last) {
                 range["end"] = json!({"line": last, "character": end});
                 changed = true;
             }
@@ -223,15 +226,26 @@ fn step_text(uri: &str, text: &str, line: u64) -> Option<(u64, u64)> {
 }
 
 /// The last line of the step whose `*` is on `line`, its table included,
-/// and that line's length in UTF-16 code units.
-fn step_end(tree: &Tree, text: &str, line: u64) -> Option<(u64, u64)> {
+/// but not later than `at_most`, and that line's length in UTF-16 code
+/// units.
+fn step_end(tree: &Tree, text: &str, line: u64, at_most: u64) -> Option<(u64, u64)> {
     let step = step_on(tree.root_node(), usize::try_from(line).ok()?)?;
-    let end = step.end_position();
-    let last_row = if end.column == 0 && end.row > step.start_position().row {
-        end.row - 1
-    } else {
-        end.row
-    };
+    let mut cursor = step.walk();
+    let table = step
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "table");
+    let last_row = match table {
+        Some(table) => {
+            let end = table.end_position();
+            if end.column == 0 && end.row > table.start_position().row {
+                end.row - 1
+            } else {
+                end.row
+            }
+        }
+        None => step.start_position().row,
+    }
+    .min(usize::try_from(at_most).ok()?);
     let last = (usize::try_from(line).ok()?..=last_row)
         .rev()
         .find(|row| columns::line_of(text, *row as u64).is_some_and(|l| !l.trim().is_empty()))?
@@ -244,7 +258,7 @@ fn step_end(tree: &Tree, text: &str, line: u64) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
 
-    const SPEC: &str = "# Shop\n\n## Buy\n\n* Buy \"milk\" now\n   *   Pack the books 📚 into <box>  \n* Count these\n   |a|b|\n   |-|-|\n   |1|2|\n* Pay\n";
+    const SPEC: &str = "# Shop\n\n## Buy\n\n* Buy \"milk\" now\n   *   Pack the books 📚 into <box>  \n* Count these\n   |a|b|\n   |-|-|\n   |1|2|\n* Pay\n* Count those\n\n   |a|\n   |-|\n   |1|\n* Leave\nTags: late\n";
 
     fn prepared(uri: &str, text: &str, line: u64) -> Value {
         let request = json!({"jsonrpc": "2.0", "id": 7, "method": "textDocument/prepareRename",
@@ -378,13 +392,22 @@ mod tests {
         let mut answer = json!({"id": 3, "result": {"changes": {
             // Gauge ends the indented step short of its line's end, the
             // table one line too far, and counts the emoji in bytes.
-            spec: [edit(4, 4, 14), edit(5, 5, 33), edit(6, 10, 7)],
+            // Its edit of a table after an empty line, as Gauge writes it,
+            // ends right; the tags below a step are not the step's.
+            spec: [edit(4, 4, 14), edit(5, 5, 33), edit(6, 10, 7), edit(11, 15, 6),
+                   edit(16, 16, 7)],
             kotlin: [edit(4, 4, 14)],
         }}});
         assert!(super::answer(&mut answer, |uri| (uri == spec).then(|| SPEC.to_string())));
         assert_eq!(
             answer["result"]["changes"][spec],
-            json!([edit(4, 4, 16), edit(5, 5, 37), edit(6, 9, 8)])
+            json!([
+                edit(4, 4, 16),
+                edit(5, 5, 37),
+                edit(6, 9, 8),
+                edit(11, 15, 6),
+                edit(16, 16, 7)
+            ])
         );
         assert_eq!(answer["result"]["changes"][kotlin], json!([edit(4, 4, 14)]));
         let mut error = json!({"id": 3, "error": {"code": 0, "message": "no"}});
