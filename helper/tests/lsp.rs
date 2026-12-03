@@ -1219,7 +1219,7 @@ fn references_are_the_uses_of_the_step_s_value_that_the_daemon_gives() {
 }
 
 #[test]
-fn a_code_action_in_a_quoted_parameter_is_added_to_what_the_daemon_answers() {
+fn a_code_action_in_a_parameter_is_added_to_what_the_daemon_answers() {
     use serde_json::{Value, json};
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
@@ -1238,7 +1238,7 @@ fn a_code_action_in_a_quoted_parameter_is_added_to_what_the_daemon_answers() {
             command("Create concept", "gauge.generate.concept")
         ]),
     ];
-    for (line, result) in [(2, &given[0]), (3, &given[1])] {
+    for (line, result) in [(2, &given[0]), (3, &given[1]), (5, &given[0])] {
         let answered = format!(r#"{{"jsonrpc":"2.0","id":ID,"result":{result}}}"#);
         fs::write(project.join(format!("actions-{line}.json")), answered).unwrap();
     }
@@ -1281,12 +1281,15 @@ fn a_code_action_in_a_quoted_parameter_is_added_to_what_the_daemon_answers() {
                "params": {"textDocument": {"uri": uri}, "range": {"start": at, "end": at},
                           "context": {"diagnostics": []}}})
     };
-    let convert = |line: u64, from: u64, to: u64| {
+    let turn = |title: &str, (open, close): (&str, &str), line: u64, from: u64, to: u64| {
         let at = |character: u64| json!({"line": line, "character": character});
-        json!({"title": "Convert to Dynamic Parameter", "kind": "refactor.rewrite",
+        json!({"title": title, "kind": "refactor.rewrite",
                "edit": {"changes": {uri.clone(): [
-                   {"range": {"start": at(from), "end": at(from + 1)}, "newText": "<"},
-                   {"range": {"start": at(to), "end": at(to + 1)}, "newText": ">"}]}}})
+                   {"range": {"start": at(from), "end": at(from + 1)}, "newText": open},
+                   {"range": {"start": at(to), "end": at(to + 1)}, "newText": close}]}}})
+    };
+    let convert = |line: u64, from: u64, to: u64| {
+        turn("Convert to Dynamic Parameter", ("<", ">"), line, from, to)
     };
 
     send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
@@ -1296,7 +1299,7 @@ fn a_code_action_in_a_quoted_parameter_is_added_to_what_the_daemon_answers() {
     send(
         json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
         "textDocument": {"uri": uri, "languageId": "gauge", "version": 0,
-                         "text": "# A\n## B\n* Say \"gauge\"\n* Make \"x\"\n* Fail \"y\"\n"}}}),
+                         "text": "# A\n## B\n* Say \"gauge\"\n* Make \"x\"\n* Fail \"y\"\n* Greet <who>\n"}}}),
     );
 
     send(asked(1, 2, 8));
@@ -1315,6 +1318,12 @@ fn a_code_action_in_a_quoted_parameter_is_added_to_what_the_daemon_answers() {
     assert_eq!(
         serde_json::from_str::<Value>(&answer(3)).unwrap(),
         json!({"jsonrpc": "2.0", "id": 3, "result": [convert(4, 7, 9)]})
+    );
+    send(asked(5, 5, 10));
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer(5)).unwrap(),
+        json!({"jsonrpc": "2.0", "id": 5,
+               "result": [turn("Convert to Static Parameter", ("\"", "\""), 5, 8, 12)]})
     );
     // Outside a parameter the daemon's answer reaches the editor as it was
     // written.
