@@ -217,9 +217,8 @@ message, and a quick fix writes that function into a Kotlin file
 implementation](#creating-a-step-implementation)). The underline covers
 the step's line, not a table under it. Gauge checks the steps of a concept where a
 specification uses that concept, so a step in a concept that no
-specification uses is not marked. Renaming a step does not change Kotlin
-files yet: Gauge's rename stops with an error that says so, and nothing
-is changed.
+specification uses is not marked. A step is renamed in its uses and its
+Kotlin function together ([Renaming a step](#renaming-a-step)).
 
 While a specification holds an error that Gauge finds when it reads the
 file, such as a step with no text, a scenario with no step yet or an
@@ -426,8 +425,8 @@ JAR the step is in, and lists the step's uses
 ([Kotlin step implementations](#kotlin-step-implementations)). Maven
 does not replace a sources JAR when the library is built again: run
 `mvn dependency:sources` again for the new step's source. Renaming a
-library step stops
-with an error that says so, and nothing is changed.
+library step stops with an error that says so, and nothing is changed
+([Renaming a step](#renaming-a-step)).
 
 ## Files with errors
 
@@ -560,6 +559,61 @@ was; the text is not selected afterwards. The change is unsaved like any
 edit. Nothing is offered for a parameter whose closing quote or `>` is
 missing, or for one in a table, a comment, or a specification or
 scenario heading.
+
+## Renaming a step
+
+With the caret on a step in a specification or a concept file, `editor:
+rename` (F2) opens the whole step for editing, as it is written, below
+its line. Change it and press Enter. Gauge renames the step everywhere:
+every use in the project's specifications and concepts, whatever its
+values, and the `@Step` text of the Kotlin function that implements it.
+Zed then shows the changed lines of every file in one tab, `Rename: ...`.
+The files are changed but not saved: `workspace: save all` (cmd-alt-s)
+saves them.
+
+The values in the new text say where each parameter goes: Gauge matches
+each value to the old step's by its text. Renaming
+`* The word "gauge" has "3" vowels.` to
+`"3" vowels are in the word "gauge".` swaps the two parameters: every use
+keeps its own values in the new order (`* <count> vowels are in the word
+<word>.` in a concept), and the function gets the text `<count> vowels
+are in the word <word>.` and its two parameters swapped. A value the old
+step did not have
+adds a parameter: every use gets the value as you wrote it, and the
+function gets `argName: Any`, named after the value. A value left out
+removes the parameter from every use and from the function. The
+function's other parameters stay as they are written, and its list is
+not touched when their order stays. When two values of the step are the
+same, Gauge cannot tell which parameter goes where, and the rename stops:
+make them different first.
+
+Gauge writes each step it changes as it formats a step: with one space
+after `*`, and with a table under the step aligned and set off by an
+empty line. A `@Step` text written as literals joined with `+` becomes one
+literal, and a raw string stays raw when the new text can be one.
+
+The rename stops with a message that says why, and nothing changes, for:
+
+- a step whose function has several texts (aliases);
+- a step implemented in a library, or by more than one function;
+- a new text that another function already implements;
+- a step whose `@Step` text uses a constant or a string template, which
+  other steps may share: change that text by hand;
+- a step whose function's parameters are not as many as its text's;
+- a step with two equal values (above);
+- any specification or concept open in Zed with unsaved changes. Gauge
+  reads every file it changes from disk, so save first. A rename leaves
+  the files it changed unsaved, so save them before the next one.
+
+F2 on a concept's heading, or on anything that is not a step, does
+nothing: Gauge renames steps only. In Kotlin files F2 is Zed's Kotlin
+rename, if the Kotlin extension is installed.
+
+The function is found in the Kotlin file as Zed has it, unsaved changes
+included, when Zed's Kotlin extension is installed, and the uses are
+then no longer underlined as soon as the rename is done. Without it, the
+function is found in the file as last saved, so save Kotlin files before
+renaming, and the uses are underlined until the Kotlin file is saved.
 
 ## Formatting
 
