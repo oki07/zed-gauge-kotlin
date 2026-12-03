@@ -313,6 +313,15 @@ impl Session {
         self.validated_at = Some(Instant::now());
     }
 
+    /// Takes the daemon to owe no validation, when it has said nothing of
+    /// one for longer than any takes ([`crate::lsp`]). The count can stay
+    /// above Gauge's: two notices that come while a validation publishes,
+    /// after its first diagnostics, are counted as two validations owed,
+    /// where Gauge runs one for both.
+    pub fn owe_no_validation(&mut self) {
+        self.validations = 0;
+    }
+
     /// Whether a rename of the editor's is in flight.
     pub fn renaming(&self) -> bool {
         self.pending

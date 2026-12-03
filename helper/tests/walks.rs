@@ -120,7 +120,10 @@ impl Seen {
 /// It lists `listed` as the project's concept files. After each notice of a
 /// document it validates as Gauge does, one validation at a time with one
 /// more waiting, for [`RUN`] (or for good, when `run` is `None`), and at the
-/// end publishes an empty list of diagnostics for each of `validated`. A
+/// end publishes an empty list of diagnostics for each of `validated`. With
+/// `pause`, its second validation publishes the first of them, then waits
+/// for that many more notices before it publishes the rest: notices that
+/// come while Gauge publishes, which still holds its validation's lock. A
 /// request that walks while a validation runs, and a notice while a request
 /// that walks is held, are noted.
 fn play_daemon(
@@ -128,6 +131,7 @@ fn play_daemon(
     listed: Vec<String>,
     validated: Vec<String>,
     run: Option<Duration>,
+    pause: Option<usize>,
 ) -> thread::JoinHandle<Seen> {
     let input = project.join("daemon.in");
     let output = project.join("daemon.out");
@@ -149,6 +153,9 @@ fn play_daemon(
         // When the validation running ends, and whether one waits.
         let mut running: Option<Instant> = None;
         let mut waiting = false;
+        // While the paused validation publishes: the notices it still
+        // waits for.
+        let mut paused: Option<usize> = None;
         let far = || Instant::now() + PATIENCE * 100;
         loop {
             let wait = held
@@ -195,6 +202,9 @@ fn play_daemon(
                         } else {
                             waiting = true;
                         }
+                        if let Some(left) = paused.as_mut() {
+                            *left = left.saturating_sub(1);
+                        }
                     }
                     let result = match message["method"].as_str() {
                         Some("initialize") => json!({"capabilities": {"codeActionProvider": true,
@@ -222,13 +232,34 @@ fn play_daemon(
             for (_, answer) in due {
                 output.write_all(&frame(&answer)).unwrap();
             }
-            if running.is_some_and(|end| end <= now) {
-                for file in &validated {
+            let mut publish = |files: &[String]| {
+                for file in files {
                     let notice = json!({"jsonrpc": "2.0",
                         "method": "textDocument/publishDiagnostics",
                         "params": {"uri": format!("file://{file}"), "diagnostics": []}});
                     output.write_all(&frame(&notice)).unwrap();
                 }
+            };
+            let ended = if paused == Some(0) {
+                paused = None;
+                publish(&validated[1..]);
+                true
+            } else if paused.is_none() && running.is_some_and(|end| end <= now) {
+                if seen.validations == 1
+                    && let Some(notices) = pause
+                {
+                    publish(&validated[..1]);
+                    paused = Some(notices);
+                    running = Some(far());
+                    false
+                } else {
+                    publish(&validated);
+                    true
+                }
+            } else {
+                false
+            };
+            if ended {
                 seen.validations += 1;
                 running =
                     std::mem::take(&mut waiting).then(|| run.map_or_else(far, |run| now + run));
@@ -411,6 +442,7 @@ fn no_two_walks_and_the_concept_files_listed_once_then_taken_from_gauge_s_diagno
         vec![a.clone()],
         vec![a.clone(), b.clone()],
         Some(RUN),
+        None,
     );
     let mut editor = Editor::start(&project, &bin);
     // What each code action offered to create the concept in, by its id.
@@ -482,7 +514,7 @@ fn change(version: u64) -> Value {
 fn initialized(dir: &Path, run: Option<Duration>) -> (PathBuf, Editor, thread::JoinHandle<Seen>) {
     let (project, bin) = project(dir);
     let spec = project.join("specs/a.spec").display().to_string();
-    let daemon = play_daemon(&project, Vec::new(), vec![spec.clone()], run);
+    let daemon = play_daemon(&project, Vec::new(), vec![spec.clone()], run, None);
     let mut editor = Editor::start(&project, &bin);
     editor.send(&[json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})]);
     editor.answers(&[0]);
@@ -547,5 +579,62 @@ fn a_rename_goes_when_gauge_has_said_nothing_of_its_validation_for_a_while() {
     assert!(
         log.contains(" ms, until Gauge had not said it finished validating the project for 5 s"),
         "{log}"
+    );
+}
+
+#[test]
+fn a_rename_let_go_by_the_time_limit_leaves_no_validation_owed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, bin) = project(dir.path());
+    let a = project.join("specs/a.spec").display().to_string();
+    let b = project.join("specs/b.cpt").display().to_string();
+    let daemon = play_daemon(
+        &project,
+        Vec::new(),
+        vec![a.clone(), b.clone()],
+        Some(RUN),
+        Some(2),
+    );
+    let mut editor = Editor::start(&project, &bin);
+    editor.send(&[json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})]);
+    editor.answers(&[0]);
+    editor.send(&[json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})]);
+    editor.published(&b);
+
+    // Two notices while a validation publishes: Gauge runs one more
+    // validation for both, where the helper counts two.
+    editor.send(&[change(1)]);
+    editor.published(&a);
+    editor.send(&[change(2), change(3)]);
+    editor.published(&b);
+    editor.published(&a);
+    editor.published(&b);
+    // So a rename waits until Gauge has said nothing for the time limit.
+    editor.send(&[rename(1)]);
+    editor.answers(&[1]);
+
+    // A notice and its validation, then a rename: it goes at once.
+    editor.send(&[change(4)]);
+    editor.published(&a);
+    editor.published(&b);
+    editor.send(&[rename(2)]);
+    let sent = Instant::now();
+    editor.answers(&[2]);
+    let waited = sent.elapsed();
+
+    editor.leave();
+    let seen = daemon.join().unwrap();
+    assert_eq!(seen.overlaps(), Vec::<String>::new());
+    assert_eq!(seen.validations, 4);
+    assert!(waited < HOLD + Duration::from_secs(1), "{waited:?}");
+    let log = fs::read_to_string(project.join("logs/gauge-kotlin-helper.log")).unwrap();
+    let held: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("held the editor's rename"))
+        .collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(
+        held[0].ends_with("until Gauge had not said it finished validating the project for 5 s"),
+        "{held:?}"
     );
 }

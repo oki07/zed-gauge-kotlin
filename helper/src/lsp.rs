@@ -1073,7 +1073,9 @@ enum Walks {
 /// Takes the daemon's input for one of the editor's messages once what it
 /// `walks` lets it go: a rename once the daemon has finished validating the
 /// project, or [`VALIDATION_LIMIT`] after the daemon last did something
-/// towards it; a notice once no rename is in flight. Waits with the input
+/// towards it, which then is taken to owe none
+/// ([`Session::owe_no_validation`]); a notice once no rename is in flight.
+/// Waits with the input
 /// free, which a restart takes before it lets the waits go, and makes sure
 /// again with it held.
 fn hold_for_walks<'a>(
@@ -1113,7 +1115,7 @@ fn hold_for_walks<'a>(
         }
         drop(state);
         let to_daemon = lock(&shared.to_daemon);
-        let state = lock(&shared.state);
+        let mut state = lock(&shared.state);
         let wait = match walks {
             Walks::Rename => validation_left(&state.session).is_some(),
             Walks::Notice => state.session.renaming(),
@@ -1140,6 +1142,11 @@ fn hold_for_walks<'a>(
                 "held {what} {} ms, {until}",
                 started.elapsed().as_millis()
             ));
+        }
+        if walks == Walks::Rename && state.session.validating().is_some() {
+            // Let go by the time limit: what the count still holds is not
+            // owed, or the next rename would wait for it too.
+            state.session.owe_no_validation();
         }
         return to_daemon;
     }
