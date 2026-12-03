@@ -146,11 +146,24 @@ pub fn attempts(tool: Tool, project: &Path) -> Vec<Attempt> {
 /// How `tool` compiles the test sources of the project in `project` and
 /// then prints their classpath, in one call: what a run does before Gauge
 /// starts.
+///
+/// Gauge validates the specifications it runs itself, and skips a scenario
+/// it cannot run. A Maven build can validate them too, with the Gauge
+/// plugin's `gauge:validate` bound to it, which fails on an error in any
+/// specification of the project, also one the run leaves out. Maven cannot
+/// leave out a goal the project binds, and the goal has no switch to skip
+/// it, so it is given `pom.xml`, which holds no specification, as the
+/// specifications to validate, and validates none.
 pub fn build(tool: Tool, project: &Path) -> Attempt {
     Attempt {
         program: program(tool, project),
         args: match tool {
-            Tool::Maven => &["-q", "test-compile", "gauge:classpath"],
+            Tool::Maven => &[
+                "-q",
+                "test-compile",
+                "gauge:classpath",
+                "-DspecsDir=pom.xml",
+            ],
             Tool::Gradle => &["-q", "testClasses", "classpath", "-x", "test"],
         },
     }
@@ -352,7 +365,10 @@ mod tests {
     fn a_run_compiles_the_test_sources_and_reads_the_classpath_in_one_call_through_the_wrapper() {
         let dir = tempfile::tempdir().unwrap();
         let command = |tool| build(tool, dir.path()).command();
-        assert_eq!(command(Tool::Maven), "mvn -q test-compile gauge:classpath");
+        assert_eq!(
+            command(Tool::Maven),
+            "mvn -q test-compile gauge:classpath -DspecsDir=pom.xml"
+        );
         assert_eq!(
             command(Tool::Gradle),
             "gradle -q testClasses classpath -x test"
@@ -365,7 +381,7 @@ mod tests {
         );
         assert_eq!(
             command(Tool::Maven),
-            "./mvnw -q test-compile gauge:classpath"
+            "./mvnw -q test-compile gauge:classpath -DspecsDir=pom.xml"
         );
         assert_eq!(
             command(Tool::Gradle),

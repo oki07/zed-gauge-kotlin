@@ -592,16 +592,26 @@ when the folder open in Zed holds more than the project. There it:
 1. Compiles the test sources and prints their classpath, with the
    project's build tool and Gauge's plugin for it, through the project's
    wrapper (`mvnw`, `gradlew`) when it has one:
-   - Maven (`pom.xml`): `mvn -q test-compile gauge:classpath`
+   - Maven (`pom.xml`): `mvn -q test-compile gauge:classpath
+     -DspecsDir=pom.xml`
    - Gradle (`build.gradle`, `build.gradle.kts`):
      `gradle -q testClasses classpath -x test`
 
    The terminal shows the command and what the build tool prints, such
    as warnings, except the classpath itself. When the build fails, as it
    does on a compile error in a Kotlin file, the terminal shows the build
-   tool's errors and says that Gauge was not started. A Maven build that
-   validates the specifications (`gauge:validate` bound to the build)
-   fails too while a specification has an error, as `mvn test` does.
+   tool's errors and says that Gauge was not started.
+
+   Gauge checks the specifications it runs itself, and skips a scenario
+   with a step that has no implementation. A Maven build that checks them
+   too, with Gauge's `gauge:validate` bound to it, would stop every run
+   while any specification of the project has an error, also one the run
+   leaves out, and Maven cannot leave out a goal the project binds. So
+   the build is given `pom.xml`, which holds no specification, as the
+   specifications to check (`-DspecsDir=pom.xml`). It checks none, and
+   says so: `No specifications found in <project>/pom.xml.` takes the
+   place of `No errors found.` in the output. A concept file that Gauge
+   cannot read still stops the build, as it would stop Gauge.
 2. Runs `gauge run <arguments>`, shown in the terminal, with that
    classpath in the environment variable `gauge_custom_classpath`, where
    Gauge's Java runner takes it from. The task ends with Gauge's own
@@ -1015,6 +1025,12 @@ and a dark one for example, an entry of its own.
   restart language server`.
 - Once Zed's message that Gauge stopped has closed, nothing on screen
   says that it is stopped: the underlines it gave stay as they were.
+
+- A `<specsDir>` set for Gauge's Maven plugin in the project's `pom.xml`
+  takes the place of the run's `-DspecsDir=pom.xml`: a build with
+  `gauge:validate` bound to it then checks those specifications and
+  stops the run while one of them has an error, also one the run leaves
+  out.
 
 - With `allow_multiline_step = true` in a project's
   `env/default/default.properties`, Gauge reads the lines that follow a

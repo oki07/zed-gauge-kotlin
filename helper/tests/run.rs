@@ -79,12 +79,12 @@ fn maven_compiles_and_gauge_runs_in_the_project_with_its_classpath_and_the_argum
     let stdout = text(&output.stdout);
     assert_eq!(
         fs::read_to_string(dir.path().join("bin/mvn-args")).unwrap(),
-        "mvn -q test-compile gauge:classpath\n"
+        "mvn -q test-compile gauge:classpath -DspecsDir=pom.xml\n"
     );
     assert_eq!(
         stdout,
         format!(
-            "> mvn -q test-compile gauge:classpath\n\
+            "> mvn -q test-compile gauge:classpath -DspecsDir=pom.xml\n\
              SLF4J: Failed to load class \"org.slf4j.impl.StaticLoggerBinder\".\n\
              No errors found.\n\
              > gauge run '/p/specs/a b.spec:12' --tags x\n\
@@ -96,6 +96,56 @@ fn maven_compiles_and_gauge_runs_in_the_project_with_its_classpath_and_the_argum
         text(&output.stderr)
     );
     assert_eq!(output.status.code(), Some(3));
+}
+
+/// A Maven build with `gauge:validate` bound to it, while a specification
+/// of the project has a step with no implementation: as the Gauge plugin's
+/// goal does, it fails unless it is given specifications to validate that
+/// hold none.
+const VALIDATING_MVN: &str = "#!/bin/sh\n\
+     for arg; do\n\
+       if [ \"$arg\" = -DspecsDir=pom.xml ]; then\n\
+         echo 'No specifications found in /p/pom.xml.'\n\
+         echo '/p/target/test-classes'\n\
+         exit 0\n\
+       fi\n\
+     done\n\
+     echo \"[ValidationError] /p/specs/wip.spec:5 Step implementation not found => 'A step'\"\n\
+     echo '[ERROR] Failed to execute goal com.thoughtworks.gauge.maven:gauge-maven-plugin:2.0.0:validate \
+     (validate-specs) on project p: Gauge Specs validation failed.'\n\
+     exit 1\n";
+
+#[test]
+fn a_maven_build_that_validates_the_specifications_stops_no_kind_of_run() {
+    // A specification, a scenario of it, a folder, all specifications, and
+    // what failed last.
+    let runs: [&[&str]; 5] = [
+        &["specs/area/a.spec"],
+        &["specs/area/a.spec:4"],
+        &["specs/area"],
+        &[],
+        &["--failed"],
+    ];
+    for args in runs {
+        let (dir, project) = setup(Some("pom.xml"));
+        script(&dir.path().join("bin/mvn"), VALIDATING_MVN);
+        let output = run(dir.path(), &project, args);
+        let stdout = text(&output.stdout);
+        assert!(
+            stdout.starts_with(
+                "> mvn -q test-compile gauge:classpath -DspecsDir=pom.xml\n\
+                 No specifications found in /p/pom.xml.\n"
+            ),
+            "{args:?}: {stdout}{}",
+            text(&output.stderr)
+        );
+        assert!(
+            stdout.ends_with("| classpath /p/target/test-classes\n"),
+            "{args:?}: {stdout}"
+        );
+        assert!(dir.path().join("bin/gauge-ran").exists(), "{args:?}");
+        assert_eq!(output.status.code(), Some(3), "{args:?}");
+    }
 }
 
 #[test]
@@ -140,13 +190,14 @@ fn a_failed_build_is_shown_and_gauge_is_not_started() {
     let output = run(dir.path(), &project.join("specs"), &["specs"]);
     assert_eq!(
         text(&output.stdout),
-        "> mvn -q test-compile gauge:classpath\n\
+        "> mvn -q test-compile gauge:classpath -DspecsDir=pom.xml\n\
          [ERROR] Some problems were encountered while processing the POMs:\n\
          [ERROR] The build could not read 1 project -> [Help 1]\n"
     );
     assert_eq!(
         text(&output.stderr),
-        "Gauge was not started: `mvn -q test-compile gauge:classpath` exited with code 1.\n"
+        "Gauge was not started: `mvn -q test-compile gauge:classpath -DspecsDir=pom.xml` exited \
+         with code 1.\n"
     );
     assert_eq!(output.status.code(), Some(1));
     assert!(!dir.path().join("bin/gauge-ran").exists());
@@ -162,7 +213,8 @@ fn a_build_that_prints_no_classpath_does_not_start_gauge() {
     let output = run(dir.path(), &project, &[]);
     assert_eq!(
         text(&output.stderr),
-        "Gauge was not started: `mvn -q test-compile gauge:classpath` printed no classpath.\n"
+        "Gauge was not started: `mvn -q test-compile gauge:classpath -DspecsDir=pom.xml` printed \
+         no classpath.\n"
     );
     assert_eq!(output.status.code(), Some(1));
     assert!(!dir.path().join("bin/gauge-ran").exists());
