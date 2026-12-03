@@ -626,7 +626,8 @@ fn a_rename_let_go_by_the_time_limit_leaves_no_validation_owed() {
     let seen = daemon.join().unwrap();
     assert_eq!(seen.overlaps(), Vec::<String>::new());
     assert_eq!(seen.validations, 4);
-    assert!(waited < HOLD + Duration::from_secs(1), "{waited:?}");
+    // Held for the time limit, it would wait some 5 s.
+    assert!(waited < Duration::from_millis(2500), "{waited:?}");
     let log = fs::read_to_string(project.join("logs/gauge-kotlin-helper.log")).unwrap();
     let held: Vec<&str> = log
         .lines()
