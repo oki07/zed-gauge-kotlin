@@ -143,11 +143,13 @@ pub fn restore_stubs(request: &mut Value) -> bool {
 }
 
 /// The suggested functions in the daemon's answer to a code action
-/// request, each once.
+/// request, each once; none for an empty step, which gets no quick fix
+/// (Zed shows no Gauge command, as the helper declares none).
 pub fn stubs(answer: &Value) -> Vec<String> {
     let mut stubs: Vec<String> = Vec::new();
     for entry in answer["result"].as_array().into_iter().flatten() {
         if let Some(stub) = gauge_stub(entry)
+            && !stub::for_empty_step(&stub)
             && !stubs.contains(&stub)
         {
             stubs.push(stub);
@@ -381,6 +383,19 @@ mod tests {
                                               "code": "STUB"}]}})
         );
         assert_eq!(given["result"][3]["command"]["arguments"][0]["file"], "");
+    }
+
+    #[test]
+    fn an_empty_step_gets_no_quick_fix() {
+        let empty = "\n\t@Step(\"\")\n\tfun implementation() {\n\t}";
+        let mut given = gauge_answer(empty);
+        assert!(stubs(&given).is_empty());
+        assert!(!answer(
+            &mut given,
+            &["/p/S.kt".to_string()],
+            Path::new("/p")
+        ));
+        assert_eq!(given, gauge_answer(empty));
     }
 
     #[test]

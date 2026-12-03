@@ -260,15 +260,16 @@ async fn writes_a_suggested_function_into_a_source_or_a_new_one() {
         .unwrap()
         .into_inner()
         .suggestion;
-    // Nothing is suggested for an empty step, so Gauge offers no quick fix.
-    assert_eq!(
+    // An empty step gets a function too, as from Gauge's Java runner; the
+    // helper offers no quick fix for it.
+    assert!(
         runner
             .validate_step(validate(""))
             .await
             .unwrap()
             .into_inner()
-            .suggestion,
-        ""
+            .suggestion
+            .contains("@Step(\"\")")
     );
 
     // The editor's unsaved text: a blank line more above the last function.

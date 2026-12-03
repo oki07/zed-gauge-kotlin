@@ -24,12 +24,9 @@ use crate::kotlin::{Position, Range};
 /// The function suggested for the step `step` (its parameters as `{}`),
 /// whose text is `parameterized` (its parameters as `<...>`) and which has
 /// `parameters` parameters: an empty body that fails when it runs, as
-/// Gauge's Java runner suggests a Java method. Nothing for an empty step
-/// text, which cannot be implemented.
+/// Gauge's Java runner suggests a Java method, also for an empty step,
+/// whose function [`for_empty_step`] tells apart.
 pub fn suggestion(step: &str, parameterized: &str, parameters: usize) -> String {
-    if step.trim().is_empty() {
-        return String::new();
-    }
     let text: String = parameterized
         .chars()
         .flat_map(|c| match c {
@@ -43,6 +40,23 @@ pub fn suggestion(step: &str, parameterized: &str, parameters: usize) -> String 
         function_name(step),
         parameters.join(", ")
     )
+}
+
+/// Whether `stub`, a function [`suggestion`] wrote, is for an empty step,
+/// which cannot be implemented: its `@Step` text is empty.
+pub fn for_empty_step(stub: &str) -> bool {
+    let tree = parse(stub);
+    let text = named_children(tree.root_node())
+        .find(|n| n.kind() == "function_declaration")
+        .and_then(|function| child_of_kind(function, "modifiers"))
+        .into_iter()
+        .flat_map(named_children)
+        .filter(|n| n.kind() == "annotation")
+        .flat_map(named_children)
+        .filter_map(|used| child_of_kind(used, "value_arguments"))
+        .filter_map(|arguments| child_of_kind(arguments, "value_argument"))
+        .find_map(|argument| child_of_kind(argument, "string_literal"));
+    text.is_some_and(|text| stub[text.byte_range()].trim_matches('"').trim().is_empty())
 }
 
 /// A function name made of a step's words: `{}` and anything that cannot be
@@ -468,9 +482,11 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_suggested_for_an_empty_step() {
-        assert_eq!(stub("", "", 0), "");
-        assert_eq!(stub("  ", "  ", 0), "");
+    fn a_function_for_an_empty_step_is_told_apart() {
+        assert!(for_empty_step(&stub("", "", 0)));
+        assert!(!for_empty_step(&stub("Go", "Go", 0)));
+        assert!(!for_empty_step(&stub("Pay {}", "Pay <x>", 1)));
+        assert!(!for_empty_step("val x = 1"));
     }
 
     #[test]
