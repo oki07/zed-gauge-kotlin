@@ -73,6 +73,17 @@
 //! would put there, spaces at either end aside, Enter at the end of `Tags:
 //! smoke` starts the next line instead of taking `smoke` again.
 //!
+//! A list of values is marked incomplete as well, and a value typed in
+//! full gets an empty list: once the text from the opening quote to the
+//! caret is one of the values, with nothing of the value after the caret
+//! but its closing quote. While a list is open, Zed's Tab takes the
+//! selected item, also in a placeholder of a step taken from the list,
+//! where taking the value typed would only put the caret after the closing
+//! quote; with no list, Tab moves to the next placeholder. A value that
+//! only begins a longer one keeps the list. A list of names is marked
+//! incomplete only where it is narrowed, as below, and a name typed in
+//! full keeps it.
+//!
 //! Zed filters a list by the word before the caret. Inside a value or a
 //! name, the extension's language configs make every printable ASCII
 //! character part of that word, but a character outside ASCII that is not
@@ -119,8 +130,8 @@ pub fn asked<'a>(request: &Value, text_of: impl FnOnce(&str) -> Option<&'a str>)
 
 /// Gives Gauge's answer `answer` to the completion asked at `asked` as Zed
 /// is to show it (see the module's documentation). False when it is left
-/// as it is: a list that is not of steps, such as one of a parameter's
-/// values, with no item whose label is empty.
+/// as it is: a list that is not of steps, values or tags, such as one of a
+/// parameter's names, with no item whose label is empty.
 pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
     if answer.get("error").is_some() {
         if let Some(message) = answer.as_object_mut() {
@@ -173,9 +184,17 @@ pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
                 changed |= end_at_the_caret(item, asked);
             }
         }
-        if narrowed(items, asked, |c| {
+        let narrowed = narrowed(items, asked, |c| {
             c.is_alphanumeric() || c == '_' || c == ' ' || c.is_ascii_graphic()
-        }) {
+        });
+        if closer == '"' {
+            if items.iter().any(|item| puts_back_its_value(item, asked)) {
+                items.clear();
+            }
+            list["isIncomplete"] = true.into();
+            return true;
+        }
+        if narrowed {
             list["isIncomplete"] = true.into();
             changed = true;
         }
@@ -364,6 +383,20 @@ fn puts_back_its_tag(item: &Value, asked: &Asked) -> bool {
         .as_str()
         .zip(replaced)
         .is_some_and(|(new, replaced)| new.trim() == replaced.trim())
+}
+
+/// Whether the value item `item` would put back the value the caret is at
+/// the end of: whether the text its edit replaces up to the caret is its
+/// value, and what it replaces after the caret no more than the closing
+/// quote.
+fn puts_back_its_value(item: &Value, asked: &Asked) -> bool {
+    let line = &asked.line.text;
+    edit_columns(item, asked)
+        .filter(|&(start, _)| start <= asked.caret)
+        .is_some_and(|(start, end)| {
+            item["label"].as_str() == Some(slice(line, start, asked.caret))
+                && matches!(slice(line, asked.caret, end), "" | "\"")
+        })
 }
 
 /// Where the word that Zed filters a completion list by starts, for the
@@ -890,10 +923,10 @@ mod tests {
 
     #[test]
     fn a_list_that_is_not_of_steps_is_left_as_it_is() {
-        let asked = line("* The word \"ga");
+        let asked = line("* The name <fi");
         for answer in [
             json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false, "items": [
-                {"label": "gauge", "detail": "static", "kind": 6}]}}),
+                {"label": "first name", "detail": "dynamic", "kind": 6}]}}),
             json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false, "items": []}}),
             json!({"jsonrpc": "2.0", "id": 7, "result": null}),
         ] {
@@ -914,14 +947,14 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_value_is_dropped_and_the_others_are_left_as_they_are() {
+    fn an_empty_value_is_dropped_and_the_others_are_kept() {
         let asked = at("* The word \"|\"");
         let mut answer = json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
                                 "items": [value("gauge"), value(""), value("snap")]}});
         assert!(super::answer(&mut answer, &asked));
         assert_eq!(
             answer,
-            json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": true,
                    "items": [value("gauge"), value("snap")]}})
         );
 
@@ -1218,21 +1251,30 @@ mod tests {
         (answer, asked)
     }
 
+    /// `answer`, a list of values or names, as the helper gives it when it
+    /// changes nothing in its items: a list of values marked incomplete.
+    fn as_given(mut answer: Value) -> Value {
+        if answer["result"]["items"][0]["detail"] == "static" {
+            answer["result"]["isIncomplete"] = true.into();
+        }
+        answer
+    }
+
     #[test]
     fn a_closed_value_or_name_is_replaced_whole() {
         for text in [
             "* The word \"|gauge\" has \"3\" vowels.",
             "* The word \"ga|uge\" has \"3\" vowels.",
-            "* The word \"gauge|\" has \"3\" vowels.",
             "* Go to \"/baskets/$|{basket}\" now",
             "* The name <|first name> has \"3\" letters",
             "* The name <fir|st name>",
             "* Say \"a \\\" b|\" and \"c\"",
         ] {
             let (mut answer, asked) = parameters_at(text, &["gauge", "snap", "first name"]);
-            let given = answer.clone();
-            assert!(!super::answer(&mut answer, &asked), "{text}");
-            assert_eq!(answer, given, "{text}");
+            let expected = as_given(answer.clone());
+            let changed = expected != answer;
+            assert_eq!(super::answer(&mut answer, &asked), changed, "{text}");
+            assert_eq!(answer, expected, "{text}");
         }
     }
 
@@ -1252,7 +1294,7 @@ mod tests {
             ("* \u{1f4da} <b|ox", 6, 7),
         ] {
             let (mut answer, asked) = parameters_at(text, &["gauge", "snap", "box"]);
-            let mut expected = answer.clone();
+            let mut expected = as_given(answer.clone());
             for item in expected["result"]["items"].as_array_mut().unwrap() {
                 item["textEdit"]["range"]["end"]["character"] = caret.into();
             }
@@ -1273,9 +1315,10 @@ mod tests {
             "* The name <e-mail (wo|rk)>",
         ] {
             let (mut answer, asked) = parameters_at(text, &["/baskets", "/books", "e-mail"]);
-            let given = answer.clone();
-            assert!(!super::answer(&mut answer, &asked), "{text}");
-            assert_eq!(answer, given, "{text}");
+            let expected = as_given(answer.clone());
+            let changed = expected != answer;
+            assert_eq!(super::answer(&mut answer, &asked), changed, "{text}");
+            assert_eq!(answer, expected, "{text}");
         }
         // An arrow, an emoji, an ideographic space or an ideographic full
         // stop ends it: the items that do not hold the whole typed value,
@@ -1286,7 +1329,7 @@ mod tests {
                 ["left \u{2192} up", "LEFT \u{2192} UNDER"].as_slice(),
             ),
             ("* Write \"\u{1f4da}b|\"", ["\u{1f4da} box"].as_slice()),
-            ("* Write \"a\u{3000}b|\"", ["a\u{3000}b"].as_slice()),
+            ("* Write \"a\u{3000}|\"", ["a\u{3000}b"].as_slice()),
             ("* Write \"\u{3002}x|", [].as_slice()),
             (
                 "* The name <first\u{2014}n|>",
@@ -1309,6 +1352,57 @@ mod tests {
             assert!(super::answer(&mut answer, &asked), "{text}");
             assert_eq!(labels(&answer), kept, "{text}");
             assert_eq!(answer["result"]["isIncomplete"], true, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_value_typed_in_full_gets_an_empty_list() {
+        let empty = json!({"jsonrpc": "2.0", "id": 7,
+                           "result": {"isIncomplete": true, "items": []}});
+        for text in [
+            // Typed over a placeholder of a concept taken from the list:
+            // Tab is then to move to the next placeholder.
+            "* Fill the basket with \"2|\" apples and \"pears\" pears",
+            "* The word \"gauge|\" has \"3\" vowels.",
+            "* The word \"gauge|\"",
+            "* Write \"handle with care|",
+            "* Write \"this way \u{2192} up|\" on the label",
+        ] {
+            let (mut answer, asked) = parameters_at(
+                text,
+                &[
+                    "3",
+                    "2",
+                    "gauge",
+                    "handle with care",
+                    "this way \u{2192} up",
+                ],
+            );
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(answer, empty, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_value_still_being_typed_keeps_the_list_and_is_asked_again() {
+        for (text, kept) in [
+            (
+                "* The word \"gaug|\" has \"3\" vowels.",
+                ["gauge"].as_slice(),
+            ),
+            // A value that only begins a longer one.
+            ("* Fill the basket with \"2|\" apples", ["20"].as_slice()),
+            // Not the same capitals.
+            ("* The word \"Gauge|\"", ["gauge"].as_slice()),
+            // With more of the value after the caret: taking `ga` would
+            // replace all of it.
+            ("* The word \"ga|uge\"", ["ga", "gauge"].as_slice()),
+        ] {
+            let (mut answer, asked) = parameters_at(text, kept);
+            let mut expected = answer.clone();
+            expected["result"]["isIncomplete"] = true.into();
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(answer, expected, "{text}");
         }
     }
 

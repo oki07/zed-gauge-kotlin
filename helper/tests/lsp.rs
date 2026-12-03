@@ -804,8 +804,10 @@ fn a_parameter_s_values_reach_the_editor_without_an_empty_one() {
                             "params": {"textDocument": {"uri": uri},
                                        "position": {"line": 4, "character": 21}}}),
     );
+    // Marked incomplete, so that Zed asks again as the value is typed.
     let mut expected = listed(&["gauge", "snap"]);
     expected["id"] = 1.into();
+    expected["result"]["isIncomplete"] = true.into();
     assert_eq!(answer(1), expected);
     drop(input);
     assert!(helper.wait().unwrap().success());

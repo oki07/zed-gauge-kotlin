@@ -218,7 +218,12 @@ case of its letters; a value typed in quotes stands for any parameter, so
 `* The word "gauge" h` finds `The word <word> has <count> vowels.`. Taking
 one, with Enter or Tab, puts its text in place of what you typed, keeps
 the values you typed, and selects the first parameter still to fill; Tab
-moves to the next one. After the last one, Tab indents the step, as Zed
+moves to the next one. A value you type there that the file already
+has, or that no value of the file holds, leaves no list, and Tab moves
+on. One that is only part of a longer value opens the list of values
+([below](#completing-a-value)): Tab then takes the selected value and
+puts the caret after its closing quote, so press Escape first to move
+on. After the last parameter, Tab indents the step, as Zed
 indents a list item; `editor: format` takes the indent out again. A step
 whose last parameter is a table is put in with `"table"` in its place:
 delete it, quotes included, and write the table on the lines under the
@@ -255,9 +260,11 @@ Typing the opening quote opens the list, and what you type after it,
 spaces and symbols included, narrows it to the values that have its
 characters in the same order, whatever their case: `/baskets/$` keeps
 `/baskets/${basket}` and leaves out `/baskets`. When no value is left,
-the list closes and Enter does what it does without one. Taking a value,
-with Enter or Tab, puts it between the quotes, with the caret after the
-closing one. Inside a value already there, open the list with `editor:
+the list closes and Enter does what it does without one. It closes as
+well once what you typed is one of the values exactly, also when a
+longer value begins with it; a value that only begins a longer one keeps
+that one listed. Taking a value, with Enter or Tab, puts it between the
+quotes, with the caret after the closing one. Inside a value already there, open the list with `editor:
 show completions` (see [above](#completing-a-step)); it is narrowed by the
 part of the value before the caret, and the value taken replaces the
 whole of it. A quote typed in front of a word gets no closing one; a
