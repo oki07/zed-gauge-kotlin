@@ -210,11 +210,9 @@ instead. Zed's `go_to_definition_fallback` setting, `"none"`, turns that
 off.
 
 A step that has neither an implementation nor a concept is underlined as
-an error, in specifications and in concepts. Zed's diagnostics view
-shows the Kotlin function Gauge suggests for it in brackets after the
-message, and a quick fix writes that function into a Kotlin file
-([Creating a step
-implementation](#creating-a-step-implementation)). The underline covers
+an error, in specifications and in concepts, and a quick fix writes the
+Kotlin function Gauge suggests for it into a Kotlin file ([Creating a
+step implementation](#creating-a-step-implementation)). The underline covers
 the step's line, not a table under it. Gauge checks the steps of a concept where a
 specification uses that concept, so a step in a concept that no
 specification uses is not marked. A step is renamed in its uses and its
@@ -459,7 +457,9 @@ With `"show_diagnostics": "errors"`, a tab is marked only for errors.
 
 On a step that is underlined because it has no implementation,
 `editor: toggle code actions` (cmd-.) lists one quick fix for each Kotlin
-file that already implements steps, and one for a new file:
+file that already implements steps, and one for a new file. With several
+lines selected, they are for the step on the selection's first line, if
+it has no implementation:
 
 - **Create step implementation in StepImplementation.kt** adds a function
   for the step to that file, after its last step function and indented as

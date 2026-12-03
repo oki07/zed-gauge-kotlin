@@ -17,7 +17,11 @@
 //! to a code action request with the caret in a parameter, which gets the
 //! helper's own action ([`convert`]), and one on a step that has no
 //! implementation, whose Gauge command is replaced by the helper's quick
-//! fixes ([`implement`]); and the daemon's answer to `initialize`, which
+//! fixes ([`implement`]); a diagnostic that holds the function Gauge
+//! suggests for such a step, which the editor keeps in its `data` instead
+//! of its `code`, and a code action request, which gives the daemon that
+//! function back in `code` and only the diagnostics on the line where its
+//! range starts; and the daemon's answer to `initialize`, which
 //! also declares the folding ranges, the references and the preparation of
 //! a rename that the helper gives itself ([`folding`], [`references`],
 //! [`rename`]), and the command of its quick fixes. The log shows each as
@@ -1402,10 +1406,14 @@ fn pass_on(
     }
     if answered.is_none()
         && let Ok(mut notice) = serde_json::from_slice::<Value>(&message.body)
-        && ranges::repair(&mut notice)
     {
-        log.line(&format!("gauge -> helper {}", logged(&message.body)));
-        return send(output, &notice, "helper -> zed", log);
+        let repaired = ranges::repair(&mut notice);
+        let keeps_data = lock(&shared.state).session.editor_keeps_data();
+        let hidden = keeps_data && implement::hide_stubs(&mut notice);
+        if repaired || hidden {
+            log.line(&format!("gauge -> helper {}", logged(&message.body)));
+            return send(output, &notice, "helper -> zed", log);
+        }
     }
     match answered {
         Some(request) => log.line(&format!(

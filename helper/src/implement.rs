@@ -22,8 +22,16 @@
 //! editor has open, is written to disk and then opened.
 //!
 //! Gauge keeps the suggested function in the step's diagnostic, as its
-//! `code`, which its code action reads back; Zed shows it in brackets after
-//! the message.
+//! `code`, which its code action reads back, and which Zed would show in
+//! brackets after the message. When the editor keeps a diagnostic's `data`
+//! for its code action requests, the helper moves the function there, and
+//! back into `code` on its way to the daemon.
+//!
+//! Gauge answers a code action request with a quick fix for each diagnostic
+//! the request gives, but makes the concept of the step on the line where
+//! the request's range starts. The helper gives the daemon only the
+//! diagnostics on that line, so that a selection of several steps gets the
+//! quick fixes of its first line's step, each once.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,6 +55,9 @@ const TITLE: &str = "Create step implementation";
 /// How many sources the quick fixes name at most; a project with more
 /// adds a function to the others by hand, or puts it in a new source.
 const LISTED: usize = 10;
+
+/// The key of the suggested function in a diagnostic's `data`.
+const DATA_KEY: &str = "stub";
 
 /// The editor, asked by the helper itself.
 pub trait Editor {
@@ -74,6 +85,92 @@ pub fn declare(answer: &mut Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the editor that sent `initialize` keeps a diagnostic's `data`
+/// for its code action requests.
+pub fn keeps_data(initialize: &Value) -> bool {
+    initialize
+        .pointer("/params/capabilities/textDocument/publishDiagnostics/dataSupport")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Moves the suggested function of each diagnostic of the daemon's
+/// `textDocument/publishDiagnostics` notice from its `code` into its
+/// `data`. False when the notice has none.
+pub fn hide_stubs(notice: &mut Value) -> bool {
+    if notice["method"] != "textDocument/publishDiagnostics" {
+        return false;
+    }
+    let Some(diagnostics) = notice
+        .pointer_mut("/params/diagnostics")
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let mut moved = false;
+    for diagnostic in diagnostics {
+        let Some(object) = diagnostic.as_object_mut() else {
+            continue;
+        };
+        let stub = object
+            .get("code")
+            .and_then(Value::as_str)
+            .is_some_and(|code| !code.is_empty());
+        if stub && let Some(code) = object.remove("code") {
+            object.insert("data".to_string(), json!({DATA_KEY: code}));
+            moved = true;
+        }
+    }
+    moved
+}
+
+/// The editor's `textDocument/codeAction` request as the daemon is to get
+/// it: of the diagnostics that hold a suggested function, only those on
+/// the line where the request's range starts, each with its function in
+/// its `code`. `None` when that is the request as the editor sent it.
+pub fn code_action_for_daemon(request: &Value) -> Option<Value> {
+    if request["method"] != "textDocument/codeAction" {
+        return None;
+    }
+    let line = request
+        .pointer("/params/range/start/line")
+        .and_then(Value::as_u64)?;
+    let diagnostics = request
+        .pointer("/params/context/diagnostics")
+        .and_then(Value::as_array)?;
+    let mut changed = false;
+    let mut kept = Vec::new();
+    for diagnostic in diagnostics {
+        let Some(stub) = diagnostic["data"][DATA_KEY]
+            .as_str()
+            .or_else(|| diagnostic["code"].as_str())
+            .filter(|stub| !stub.is_empty())
+        else {
+            kept.push(diagnostic.clone());
+            continue;
+        };
+        let range = &diagnostic["range"];
+        let lines = range["start"]["line"]
+            .as_u64()
+            .zip(range["end"]["line"].as_u64());
+        if !lines.is_some_and(|(first, last)| first <= line && line <= last) {
+            changed = true;
+            continue;
+        }
+        let mut diagnostic = diagnostic.clone();
+        if diagnostic["code"].as_str() != Some(stub) {
+            diagnostic["code"] = json!(stub);
+            changed = true;
+        }
+        kept.push(diagnostic);
+    }
+    changed.then(|| {
+        let mut request = request.clone();
+        request["params"]["context"]["diagnostics"] = Value::Array(kept);
+        request
+    })
 }
 
 /// The suggested functions in the daemon's answer to a code action
@@ -322,6 +419,95 @@ mod tests {
             {"title": "Create concept", "command": "gauge.generate.concept",
              "arguments": [{"conceptName": "# A\n* "}]},
         ]})
+    }
+
+    #[test]
+    fn the_function_goes_from_code_to_data_and_back() {
+        let mut notice = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+        "params": {"uri": "file:///p/a.spec", "diagnostics": [
+            {"message": "Step implementation not found", "code": "STUB", "severity": 1,
+             "range": {"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 9}}},
+            {"message": "Duplicate step implementation found", "code": "", "severity": 1},
+            {"message": "Step should not be blank", "severity": 1},
+        ]}});
+        assert!(hide_stubs(&mut notice));
+        let shown = notice["params"]["diagnostics"].clone();
+        assert_eq!(
+            shown,
+            json!([
+                {"message": "Step implementation not found", "data": {"stub": "STUB"},
+                 "severity": 1,
+                 "range": {"start": {"line": 3, "character": 0},
+                           "end": {"line": 3, "character": 9}}},
+                {"message": "Duplicate step implementation found", "code": "", "severity": 1},
+                {"message": "Step should not be blank", "severity": 1},
+            ])
+        );
+        assert!(!hide_stubs(&mut notice));
+        assert!(!hide_stubs(
+            &mut json!({"jsonrpc": "2.0", "method": "window/logMessage",
+                                        "params": {"diagnostics": [{"code": "STUB"}]}})
+        ));
+
+        let at = json!({"line": 3, "character": 9});
+        let request = json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/codeAction",
+            "params": {"range": {"start": at, "end": at},
+                       "context": {"diagnostics": shown.clone()}}});
+        let asked = code_action_for_daemon(&request).expect("the function given back");
+        assert_eq!(asked["params"]["context"]["diagnostics"][0]["code"], "STUB");
+        assert_eq!(
+            asked["params"]["context"]["diagnostics"]
+                .as_array()
+                .unwrap()[1..],
+            shown.as_array().unwrap()[1..]
+        );
+        // As the daemon is to get it already.
+        assert_eq!(code_action_for_daemon(&asked), None);
+        assert!(keeps_data(
+            &json!({"params": {"capabilities": {"textDocument": {
+            "publishDiagnostics": {"dataSupport": true}}}}})
+        ));
+        assert!(!keeps_data(&json!({"params": {"capabilities": {}}})));
+    }
+
+    #[test]
+    fn only_the_diagnostics_where_the_range_starts_reach_the_daemon() {
+        let undefined = |line: u64, stub: &str| {
+            json!({"message": "Step implementation not found", "severity": 1,
+                   "data": {"stub": stub},
+                   "range": {"start": {"line": line, "character": 0},
+                             "end": {"line": line, "character": 12}}})
+        };
+        let blank = json!({"message": "Step should not be blank", "severity": 1,
+            "range": {"start": {"line": 9, "character": 0}, "end": {"line": 9, "character": 2}}});
+        let request = |start: Value, end: Value| {
+            json!({"jsonrpc": "2.0", "id": 5, "method": "textDocument/codeAction",
+                "params": {"range": {"start": start, "end": end}, "context": {"diagnostics": [
+                    undefined(2, "TWO"), undefined(4, "FOUR"), undefined(6, "SIX"), blank]}}})
+        };
+        let given = |start: Value, end: Value| -> Vec<(Value, Value)> {
+            let asked = code_action_for_daemon(&request(start, end)).unwrap();
+            asked["params"]["context"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| (d["range"]["start"]["line"].clone(), d["code"].clone()))
+                .collect()
+        };
+        let at = |line: u64, character: u64| json!({"line": line, "character": character});
+        // A selection from line 4 down, and one from line 4 up: the step
+        // where it starts. Past the step's last character, as Gauge counts
+        // it in bytes, is still its line.
+        assert_eq!(
+            given(at(4, 0), at(6, 3)),
+            [(json!(4), json!("FOUR")), (json!(9), Value::Null)]
+        );
+        assert_eq!(
+            given(at(2, 40), at(4, 1)),
+            [(json!(2), json!("TWO")), (json!(9), Value::Null)]
+        );
+        // A selection that starts on no such step: none of them.
+        assert_eq!(given(at(3, 0), at(6, 3)), [(json!(9), Value::Null)]);
     }
 
     #[test]

@@ -25,6 +25,7 @@ use crate::columns;
 use crate::completion::{self, Asked};
 use crate::convert;
 use crate::extract;
+use crate::implement;
 use crate::router::path_of;
 
 /// The id of the `initialize` request the helper sends to a daemon it has
@@ -138,6 +139,12 @@ impl Session {
         self.initialized
     }
 
+    /// Whether the editor keeps a diagnostic's `data` for its code action
+    /// requests, as it said when it initialized.
+    pub fn editor_keeps_data(&self) -> bool {
+        self.initialize.as_ref().is_some_and(implement::keeps_data)
+    }
+
     /// The latest text of a document the editor has open.
     pub fn text(&self, uri: &str) -> Option<&str> {
         self.documents.get(uri)?.text.as_str()
@@ -169,7 +176,8 @@ impl Session {
     /// Takes note of a message from the editor on its way to the daemon.
     /// Gives the message as the daemon is to get it when that is not as the
     /// editor sent it: a completion with its column counted as Gauge counts
-    /// it.
+    /// it, a code action with the diagnostics Gauge is to read
+    /// ([`implement::code_action_for_daemon`]).
     pub fn note_from_editor(&mut self, body: &[u8]) -> Option<Value> {
         let message = serde_json::from_slice::<Value>(body).ok()?;
         let method = message.get("method").and_then(Value::as_str)?;
@@ -191,6 +199,9 @@ impl Session {
                 .map(|text| convert::actions(&message, text))
                 .unwrap_or_default();
             let extract = action_text.and_then(|text| extract::offer(&message, text));
+            if let Some(asked) = implement::code_action_for_daemon(&message) {
+                for_daemon = Some(asked);
+            }
             self.pending.insert(
                 id.to_string(),
                 Request {
