@@ -453,6 +453,19 @@ hides by default:
 
 With `"show_diagnostics": "errors"`, a tab is marked only for errors.
 
+## Changing a parameter
+
+With the caret inside a parameter in quotes, in a step or a concept
+heading of a specification or a concept file, `editor: toggle code
+actions` (cmd-.) offers **Convert to Dynamic Parameter**, which turns
+`"gauge"` into `<gauge>`. The caret may be anywhere from the opening
+quote to the closing one, and a selection may be used if it lies within
+them. Only the quotes are replaced: the text between them stays as you
+wrote it, and the caret stays where it was; the text is not selected
+afterwards. The change is unsaved like any edit. Nothing is offered for a
+parameter whose closing quote is missing, or for quotes in a table, a
+comment, or a specification or scenario heading.
+
 ## Formatting
 
 `editor: format` (`cmd-shift-i`) in a specification or concept formats it
