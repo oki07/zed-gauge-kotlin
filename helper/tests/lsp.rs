@@ -1347,6 +1347,34 @@ fn a_code_action_in_a_parameter_is_added_to_what_the_daemon_answers() {
     // written.
     send(asked(4, 2, 3));
     assert_eq!(answer(4), r#"{"jsonrpc":"2.0","id":4,"result":null}"#);
+    // Two steps selected can be extracted into a concept, here into a new
+    // concept file only (the project has none); not with a heading.
+    let selected = |id: u64, start: (u64, u64), end: (u64, u64)| {
+        let range = json!({"start": {"line": start.0, "character": start.1},
+                           "end": {"line": end.0, "character": end.1}});
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/codeAction",
+                             "params": {"textDocument": {"uri": uri}, "range": range,
+                                        "context": {"diagnostics": []}}});
+        (request, range)
+    };
+    let (request, range) = selected(6, (4, 0), (5, 13));
+    send(request);
+    let extract = "Extract concept into a new file";
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer(6)).unwrap(),
+        json!({"jsonrpc": "2.0", "id": 6, "result": [
+            {"title": extract, "kind": "refactor.extract",
+             "command": {"title": extract, "command": "gauge-kotlin.extractConcept",
+                         "arguments": [{"uri": uri, "range": range, "conceptFile": ""}]}}]})
+    );
+    // The stand-in answers for the range's first line.
+    fs::write(
+        project.join("actions-1.json"),
+        r#"{"jsonrpc":"2.0","id":ID,"result":null}"#,
+    )
+    .unwrap();
+    send(selected(7, (1, 0), (2, 5)).0);
+    assert_eq!(answer(7), r#"{"jsonrpc":"2.0","id":7,"result":null}"#);
     drop(input);
     assert!(helper.wait().unwrap().success());
 }
