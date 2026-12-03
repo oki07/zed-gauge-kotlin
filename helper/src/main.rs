@@ -19,6 +19,7 @@
 //! starts: it makes an HTML page of a specification or concept with
 //! `gauge docs spectacle` and opens it in the default browser.
 
+mod api;
 mod classfile;
 mod classpath;
 mod columns;
@@ -26,6 +27,7 @@ mod completion;
 mod concept;
 mod convert;
 mod daemon;
+mod extract;
 mod folding;
 mod gauge_home;
 mod implement;

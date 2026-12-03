@@ -63,11 +63,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::api::Api;
 use crate::columns;
 use crate::completion;
 use crate::concept;
 use crate::convert;
 use crate::daemon::{self, Daemon, Versions};
+use crate::extract;
 use crate::folding;
 use crate::gauge_home::{self, GaugeHome};
 use crate::implement;
@@ -134,6 +136,9 @@ struct Shared {
     state: Mutex<State>,
     /// The project's folder, where the daemon runs.
     project: PathBuf,
+    /// The Gauge executable the editor's settings name; `None`: `gauge` on
+    /// PATH.
+    gauge: Option<PathBuf>,
 }
 
 struct State {
@@ -257,6 +262,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             waiting: None,
         }),
         project: project.clone(),
+        gauge: gauge.map(Path::to_path_buf),
     });
     for message in std::iter::once(&first).chain(&early) {
         from_editor_one(&shared, &kotlin, &mut to_editor, message, &log);
@@ -795,8 +801,9 @@ fn find_uses(
 }
 
 /// Runs the command of one of the helper's quick fixes, which create a
-/// step implementation ([`implement`]) or a concept ([`concept`]), away
-/// from the editor's other messages, whose answers it waits for.
+/// step implementation ([`implement`]) or a concept ([`concept`]), or of
+/// its action that extracts a concept ([`extract`]), away from the editor's
+/// other messages, whose answers it waits for.
 fn run_command(shared: &Arc<Shared>, to_editor: &ToEditor, request: Value, log: &Log) {
     let shared = Arc::clone(shared);
     let to_editor = to_editor.clone();
@@ -820,6 +827,17 @@ fn run_command(shared: &Arc<Shared>, to_editor: &ToEditor, request: Value, log: 
                 Some((uri.to_string(), text.to_string()))
             };
             concept::create(&mut daemon, &mut editor, arguments, open);
+        } else if request["params"]["command"] == extract::COMMAND {
+            let documents = Documents { shared: &shared };
+            let start = || Api::start(shared.gauge.as_deref(), &shared.project, &log);
+            extract::run(
+                &mut daemon,
+                &mut editor,
+                &documents,
+                &shared.project,
+                arguments,
+                start,
+            );
         } else {
             implement::create(&mut daemon, &mut editor, arguments);
         }
@@ -873,6 +891,28 @@ impl implement::Editor for EditorAsking<'_> {
 
     fn show_error(&mut self, message: &str) {
         show(&mut self.to_editor, message, self.log);
+    }
+}
+
+/// The editor's documents, as the session last heard of them.
+struct Documents<'a> {
+    shared: &'a Shared,
+}
+
+impl extract::Open for Documents<'_> {
+    fn text(&self, uri: &str) -> Option<String> {
+        lock(&self.shared.state)
+            .session
+            .text(uri)
+            .map(str::to_string)
+    }
+
+    fn file(&self, path: &Path) -> Option<String> {
+        let state = lock(&self.shared.state);
+        state
+            .session
+            .open_file(path)
+            .map(|(_, text)| text.to_string())
     }
 }
 
@@ -1087,7 +1127,7 @@ fn pass_on(
     if let Some(request) = &answered
         && request.method == "textDocument/codeAction"
         && let Ok(answer) = serde_json::from_slice::<Value>(&message.body)
-        && !implement::stubs(&answer).is_empty()
+        && (!implement::stubs(&answer).is_empty() || request.extract.is_some())
     {
         log.line(&format!(
             "gauge -> helper {} (answered in {} ms)",
@@ -1100,7 +1140,8 @@ fn pass_on(
             .and_then(path_of)
             .and_then(|file| file.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| shared.project.clone());
-        complete_code_actions(shared, output, answer, request.actions.clone(), folder, log);
+        let own = (request.actions.clone(), request.extract.clone());
+        complete_code_actions(shared, output, answer, own, folder, log);
         return Ok(());
     }
     if let Some(request) = &answered
@@ -1148,16 +1189,19 @@ fn pass_on(
     write_message(output, &message.header, &message.body)
 }
 
-/// Gives the editor the daemon's `answer` to a code action request on a
-/// step that has no implementation, with the helper's quick fixes for it,
-/// once the daemon has said which sources and which concept files can take
-/// one, and with the helper's own `actions`. A new concept file goes in
-/// `folder`, the folder of the file the step is in.
+/// Gives the editor the daemon's `answer` to a code action request, once
+/// the daemon has said which files can take what the helper offers: on a
+/// step that has no implementation, the helper's quick fixes for it (which
+/// sources and which concept files can take one); on steps that can be
+/// extracted, the helper's actions that extract them (which concept
+/// files). Then the helper's own `actions`, and its `offer` to extract
+/// ([`extract::offer`]). A new concept file for a step goes in `folder`,
+/// the folder of the file the step is in.
 fn complete_code_actions(
     shared: &Arc<Shared>,
     to_editor: &ToEditor,
     mut answer: Value,
-    actions: Vec<Value>,
+    (actions, offer): (Vec<Value>, Option<Value>),
     folder: PathBuf,
     log: &Log,
 ) {
@@ -1169,11 +1213,19 @@ fn complete_code_actions(
             shared: &shared,
             log: &log,
         };
-        let files = implementation_files(&mut daemon, false);
-        implement::answer(&mut answer, &files, &shared.project);
+        let stubs = !implement::stubs(&answer).is_empty();
+        if stubs {
+            let files = implementation_files(&mut daemon, false);
+            implement::answer(&mut answer, &files, &shared.project);
+        }
         let concept_files = implementation_files(&mut daemon, true);
-        concept::answer(&mut answer, &concept_files, &shared.project, &folder);
+        if stubs {
+            concept::answer(&mut answer, &concept_files, &shared.project, &folder);
+        }
         convert::answer(&mut answer, &actions);
+        if let Some(offer) = &offer {
+            extract::answer(&mut answer, offer, &concept_files, &shared.project);
+        }
         if let Err(error) = send(&mut to_editor, &answer, "helper -> zed", &log) {
             log.line(&format!("writing to the editor failed: {error}"));
         }

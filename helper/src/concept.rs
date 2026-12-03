@@ -144,7 +144,7 @@ pub fn create(
 
 /// Whether `text`, a file's text as the editor has it, is the file's text
 /// on disk.
-fn saved(path: &Path, text: &str) -> bool {
+pub fn saved(path: &Path, text: &str) -> bool {
     fs::read_to_string(path).is_ok_and(|saved| saved.replace("\r\n", "\n") == text)
 }
 

@@ -11,7 +11,8 @@
 //! from but its code action menu, so the helper puts one action per file
 //! into the daemon's answer instead of the command, each with a command of
 //! its own ([`COMMAND`]). The helper declares only its own commands (this
-//! one and [`concept::COMMAND`]), so Zed leaves Gauge's out of its menu.
+//! one, [`concept::COMMAND`] and [`extract::COMMAND`]), so Zed leaves
+//! Gauge's out of its menu.
 //!
 //! When Zed runs the command, the helper asks the daemon for the edit and
 //! answers Zed before it applies it: an edit made while Zed waits for the
@@ -30,6 +31,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::concept;
+use crate::extract;
 use crate::references::Daemon;
 use crate::router::path_of;
 use crate::stub;
@@ -56,8 +58,9 @@ pub trait Editor {
     fn show_error(&mut self, message: &str);
 }
 
-/// The commands of the helper's quick fixes, which it declares.
-pub const COMMANDS: [&str; 2] = [COMMAND, concept::COMMAND];
+/// The commands of the helper's quick fixes and of its action that extracts
+/// a concept, which it declares.
+pub const COMMANDS: [&str; 3] = [COMMAND, concept::COMMAND, extract::COMMAND];
 
 /// Declares the helper's commands in the daemon's answer to `initialize`.
 pub fn declare(answer: &mut Value) -> bool {

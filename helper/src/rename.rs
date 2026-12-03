@@ -98,7 +98,7 @@ pub fn unsaved<'a>(
 
 /// `path` under `root`, also when one of them is named through a link, as
 /// a temporary folder is on macOS; else `path` itself.
-fn under(path: &Path, root: &Path) -> PathBuf {
+pub fn under(path: &Path, root: &Path) -> PathBuf {
     if let Ok(relative) = path.strip_prefix(root) {
         return relative.to_path_buf();
     }

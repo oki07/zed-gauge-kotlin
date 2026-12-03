@@ -929,7 +929,8 @@ fn folding_ranges_are_declared_and_given_by_the_helper_from_the_open_text() {
         serde_json::json!({"foldingRangeProvider": true, "referencesProvider": true,
                            "executeCommandProvider":
                                {"commands": ["gauge-kotlin.createStepImplementation",
-                                             "gauge-kotlin.createConcept"]}})
+                                             "gauge-kotlin.createConcept",
+                                             "gauge-kotlin.extractConcept"]}})
     );
     let uri = format!("file://{}/specs/a.spec", project.display());
     send(
@@ -1447,7 +1448,8 @@ fn a_quick_fix_writes_the_suggested_function_and_shows_it_at_its_name() {
     let initialized = next(&|m| m["id"] == 0);
     assert_eq!(
         initialized["result"]["capabilities"]["executeCommandProvider"],
-        json!({"commands": ["gauge-kotlin.createStepImplementation", "gauge-kotlin.createConcept"]})
+        json!({"commands": ["gauge-kotlin.createStepImplementation", "gauge-kotlin.createConcept",
+                            "gauge-kotlin.extractConcept"]})
     );
     send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     send(

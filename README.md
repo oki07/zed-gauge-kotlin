@@ -538,6 +538,55 @@ has it instead, so those changes are kept. Blank lines and spaces at the
 end of the file are replaced by the blank line before the heading, as
 Gauge does.
 
+## Extracting a concept
+
+Select steps in a specification, from anywhere on the first to anywhere
+on the last, and `editor: toggle code actions` (cmd-.) offers to move
+them into a new concept:
+
+- **Extract concept into vowels.cpt**, one for each concept file of the
+  project, at most ten and named as above, adds the concept at the end
+  of that file.
+- **Extract concept into a new file** puts it in `concept1.cpt`, or
+  `concept2.cpt` and so on when that name is taken, next to the
+  specification.
+
+Gauge itself extracts them, as it did for its IntelliJ plugin: the
+selected steps, with their tables, go under a new concept heading, and
+one step that uses the concept takes their place. Other places that use
+the same steps are left as they are. Both files are saved at once, and
+the caret is put on the new step. Selecting
+
+```
+* Vowels in English language are "aeiou".
+* The word <word> has <count> vowels.
+```
+
+in a scenario whose table has the columns `word` and `count` adds
+
+```
+# New concept <word> <count>
+* Vowels in English language are "aeiou".
+* The word <word> has <count> vowels.
+```
+
+to the concept file, and leaves `* New concept <word> <count>` in the
+specification. The concept is named `New concept`, or `New concept 2` and
+so on when Gauge already has that one, followed by each `<parameter>` its
+steps use. Name it with `editor: rename` (F2) on the new step: Gauge
+renames the concept's heading with it ([Renaming a step](#renaming-a-step)).
+
+Each line selected must be a step, a row of a step's table, or blank:
+nothing is offered for a selection with a heading, a comment or tags in
+it, for a step with a multi-line parameter (`"""`), or for the caret
+alone. Nothing is offered in a concept file either: Gauge (1.6.38) cannot
+extract from one.
+
+Gauge reads the specification and the concept file from disk, so the
+action is refused with a message while Zed holds either of them with
+unsaved changes: save it first. Other files may have unsaved changes;
+Gauge neither reads nor changes them.
+
 ## Changing a parameter
 
 With the caret inside a parameter of a step in a specification or a

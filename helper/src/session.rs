@@ -6,9 +6,10 @@
 //! asked: the line, whose columns Gauge counts in another way (see
 //! [`columns`]), and the step typed on it (see [`completion`]); for a code
 //! action, the helper's own actions where it was asked (see [`convert`]),
-//! found in the text of that moment. And the
-//! requests the helper sends the daemon itself, whose answers go to the
-//! helper and not to the editor, nor do the daemon's notices about them.
+//! and whether the steps selected can be extracted into a concept (see
+//! [`extract`]), found in the text of that moment. And the requests the
+//! helper sends the daemon itself, whose answers go to the helper and not
+//! to the editor, nor do the daemon's notices about them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -20,6 +21,7 @@ use serde_json::{Value, json};
 use crate::columns;
 use crate::completion::{self, Asked};
 use crate::convert;
+use crate::extract;
 use crate::router::path_of;
 
 /// The id of the `initialize` request the helper sends to a daemon it has
@@ -82,6 +84,9 @@ pub struct Request {
     pub completion: Option<Asked>,
     /// For a code action, the helper's own, to add to the daemon's answer.
     pub actions: Vec<Value>,
+    /// For a code action on steps that can be extracted into a concept,
+    /// what the actions that do it are given ([`extract::offer`]).
+    pub extract: Option<Value>,
     /// The document the request is about, when it names one.
     pub document: Option<String>,
 }
@@ -138,13 +143,14 @@ impl Session {
                 for_daemon = columns::completion_request(&message, &at.line);
                 asked = Some(at);
             }
-            let actions = match message["params"]["textDocument"]["uri"].as_str() {
-                Some(uri) if method == "textDocument/codeAction" => self
-                    .text(uri)
-                    .map(|text| convert::actions(&message, text))
-                    .unwrap_or_default(),
-                _ => Vec::new(),
+            let action_text = match message["params"]["textDocument"]["uri"].as_str() {
+                Some(uri) if method == "textDocument/codeAction" => self.text(uri),
+                _ => None,
             };
+            let actions = action_text
+                .map(|text| convert::actions(&message, text))
+                .unwrap_or_default();
+            let extract = action_text.and_then(|text| extract::offer(&message, text));
             self.pending.insert(
                 id.to_string(),
                 Request {
@@ -153,6 +159,7 @@ impl Session {
                     sent: Instant::now(),
                     completion: asked,
                     actions,
+                    extract,
                     document: message["params"]["textDocument"]["uri"]
                         .as_str()
                         .map(str::to_string),

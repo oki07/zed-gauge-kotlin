@@ -219,7 +219,8 @@ impl Editor {
             json!({"textDocumentSync": 1, "referencesProvider": true,
                    "executeCommandProvider":
                        {"commands": ["gauge-kotlin.createStepImplementation",
-                                     "gauge-kotlin.createConcept"]}})
+                                     "gauge-kotlin.createConcept",
+                                     "gauge-kotlin.extractConcept"]}})
         );
         self.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
         let watcher = self.registration("workspace/didChangeWatchedFiles");
