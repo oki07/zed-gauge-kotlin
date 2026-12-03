@@ -29,8 +29,8 @@ use serde_json::{Value, json};
 const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 
 /// `gauge`, standing in: it tells its version, answers initialize and
-/// shutdown, lists no concept files, answers a definition with the file
-/// `definition`, keeps every
+/// shutdown, lists no concept files (once the file `hold-listing` is gone),
+/// answers a definition with the file `definition`, keeps every
 /// message it gets in `received`, and exits at the end of its input.
 const GAUGE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then
@@ -52,7 +52,9 @@ while IFS= read -r line; do
       case "$body" in
         *'"method":"initialize"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
         *'"method":"shutdown"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}" ;;
-        *'"method":"gauge/getImplFiles"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
+        *'"method":"gauge/getImplFiles"'*)
+          while [ -e hold-listing ]; do sleep 0.1; done
+          answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[]}" ;;
         *'"method":"textDocument/definition"'*) answer "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$(cat definition)}" ;;
       esac ;;
   esac
@@ -335,6 +337,51 @@ fn library_steps_are_read_away_from_the_first_answers_and_kept_for_the_next_star
     helper.leave();
     assert_eq!(project.mvn_runs(), 1);
     assert_eq!(project.told_changed(), 1);
+}
+
+#[test]
+fn a_change_of_the_library_steps_waits_while_the_concept_files_are_listed_at_the_start() {
+    let project = Project::new(&[LIB]);
+    library(&project.at(LIB), &["Greet <name>"]);
+    let helper = Helper::start(&project);
+    eventually("the library steps are read", || project.told_changed() == 1);
+    helper.leave();
+
+    // The library built again as the helper starts, while Gauge has not yet
+    // answered the listing of the concept files that the helper asks for
+    // before it passes on `initialized`: Gauge validates on the notice, and
+    // walks the project as the listing does.
+    fs::write(project.path.join("received"), "").unwrap();
+    fs::write(project.path.join("hold-listing"), "").unwrap();
+    let helper = Helper::start(&project);
+    library(
+        &project.at(LIB),
+        &["Greet <name>", "A step the library gained"],
+    );
+    eventually("the library steps are read again", || {
+        project.log().contains("library steps: read again ")
+    });
+    thread::sleep(Duration::from_millis(500));
+    fs::remove_file(project.path.join("hold-listing")).unwrap();
+    eventually("the daemon is told that the library steps changed", || {
+        project.told_changed() == 1
+    });
+    helper.leave();
+    let methods: Vec<String> = project
+        .received()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["method"].to_string())
+        .collect();
+    let at = |method: &str| {
+        methods
+            .iter()
+            .position(|seen| seen == &format!("\"{method}\""))
+    };
+    assert!(
+        at("gauge/getImplFiles") < at("initialized")
+            && at("initialized") < at("workspace/didChangeWatchedFiles"),
+        "{methods:?}"
+    );
 }
 
 #[test]

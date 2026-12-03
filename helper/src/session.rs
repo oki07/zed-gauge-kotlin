@@ -102,6 +102,12 @@ impl Request {
 }
 
 impl Session {
+    /// Whether the editor's `initialized` has been noted on its way to the
+    /// daemon.
+    pub fn initialized(&self) -> bool {
+        self.initialized
+    }
+
     /// The latest text of a document the editor has open.
     pub fn text(&self, uri: &str) -> Option<&str> {
         self.documents.get(uri)?.text.as_str()

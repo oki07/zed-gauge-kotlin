@@ -154,6 +154,9 @@ struct State {
     /// change is told, with where to say that the daemon's input is held for
     /// the next daemon.
     waiting: Option<Sender<Sender<()>>>,
+    /// The notice that the library steps changed, held until the editor's
+    /// `initialized` has reached the daemon ([`library_changed`]).
+    library_notice: Option<Value>,
 }
 
 /// What the helper waits for while it starts, and then the editor's
@@ -266,6 +269,7 @@ pub fn run(gauge: Option<PathBuf>) -> ExitCode {
             session: Session::default(),
             daemon,
             waiting: None,
+            library_notice: None,
         }),
         project: project.clone(),
         gauge: gauge.map(Path::to_path_buf),
@@ -658,14 +662,25 @@ fn show_as(to_editor: &mut impl Write, kind: u8, message: &str, log: &Log) {
 /// Tells a running daemon that the library steps in `file` changed, as an
 /// editor tells it of a changed file: Gauge then gives the runner the file
 /// and validates the specifications again. A daemon that is starting reads
-/// them when its runner starts.
+/// them when its runner starts. Until the editor's `initialized` has
+/// reached the daemon the notice is held and sent after it: Gauge walks the
+/// project for its concept files as it validates, and before then the
+/// helper may be asking it to list them ([`list_concept_files`]).
 fn library_changed(shared: &Shared, file: &Path, log: &Log) {
-    if !lock(&shared.state).session.ready {
-        return;
-    }
     let changed = json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
                          "params": {"changes": [{"uri": uri_of(file), "type": 2}]}});
-    if let Some(daemon) = lock(&shared.to_daemon).as_mut()
+    let mut to_daemon = lock(&shared.to_daemon);
+    {
+        let mut state = lock(&shared.state);
+        if !state.session.ready {
+            return;
+        }
+        if !state.session.initialized() {
+            state.library_notice = Some(changed);
+            return;
+        }
+    }
+    if let Some(daemon) = to_daemon.as_mut()
         && let Err(error) = send(daemon, &changed, "helper -> gauge", log)
     {
         log.line(&format!("writing to the daemon failed: {error}"));
@@ -976,10 +991,15 @@ impl references::Daemon for Asking<'_> {
 fn pass_to_daemon(shared: &Shared, message: &Message, log: &Log) {
     log.line(&format!("zed -> gauge {}", logged(&message.body)));
     let mut to_daemon = lock(&shared.to_daemon);
-    let (for_daemon, held) = {
+    let (for_daemon, held, library_notice) = {
         let mut state = lock(&shared.state);
         let changes = state.session.document_changes;
         let for_daemon = state.session.note_from_editor(&message.body);
+        let library_notice = if state.session.initialized() {
+            state.library_notice.take()
+        } else {
+            None
+        };
         let held = if state.session.document_changes == changes {
             None
         } else {
@@ -991,7 +1011,7 @@ fn pass_to_daemon(shared: &Shared, message: &Message, log: &Log) {
                 holding
             })
         };
-        (for_daemon, held)
+        (for_daemon, held, library_notice)
     };
     if let Some(daemon) = to_daemon.as_mut() {
         // A daemon that has stopped takes nothing more; what this message
@@ -1000,6 +1020,9 @@ fn pass_to_daemon(shared: &Shared, message: &Message, log: &Log) {
             Some(message) => send(daemon, &message, "helper -> gauge", log),
             None => write_message(daemon, &message.header, &message.body),
         };
+        if let Some(notice) = library_notice {
+            let _ = send(daemon, &notice, "helper -> gauge", log);
+        }
     }
     drop(to_daemon);
     if let Some(holding) = held {
