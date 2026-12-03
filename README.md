@@ -210,9 +210,10 @@ instead. Zed's `go_to_definition_fallback` setting, `"none"`, turns that
 off.
 
 A step that has neither an implementation nor a concept is underlined as
-an error, in specifications and in concepts; its diagnostic carries a
-Kotlin function to start from. The underline covers the step's line, not
-a table under it. Gauge checks the steps of a concept where a
+an error, in specifications and in concepts, and a quick fix writes a
+Kotlin function for it ([Creating a step
+implementation](#creating-a-step-implementation)). The underline covers
+the step's line, not a table under it. Gauge checks the steps of a concept where a
 specification uses that concept, so a step in a concept that no
 specification uses is not marked. Renaming a step does not change Kotlin
 files yet: Gauge's rename stops with an error that says so, and nothing
@@ -452,6 +453,55 @@ hides by default:
 ```
 
 With `"show_diagnostics": "errors"`, a tab is marked only for errors.
+
+## Creating a step implementation
+
+On a step that is underlined because it has no implementation,
+`editor: toggle code actions` (cmd-.) lists one quick fix for each Kotlin
+file that already implements steps, and one for a new file:
+
+- **Create step implementation in StepImplementation.kt** adds a function
+  for the step to that file, after its last step function and indented as
+  that one is, and opens the file with the caret on the new function's
+  name. The file is changed as Zed has it, unsaved changes included, and
+  is left unsaved, like any edit.
+- **Create step implementation in a new file** writes a new file with a
+  class of its own holding the function, and opens it at the function's
+  name. The file is `StepImplementation.kt`, or `StepImplementation1.kt`
+  and so on when that name is taken, in the folder that holds most of the
+  project's step functions and in their package, or in `src/test/kotlin`
+  when the project has none yet. It is saved at once.
+
+For `* Pay "5" coins to "Ann" now` the function is:
+
+```kotlin
+@Step("Pay <5> coins to <Ann> now")
+fun payCoinsToNow(arg0: Any, arg1: Any) {
+    throw UnsupportedOperationException("Provide custom implementation")
+}
+```
+
+The `@Step` text is the step's, with each parameter in angle brackets
+named by its value, as Gauge gives it; the names may be changed, as
+Gauge matches a step by its words. There is one parameter for each of
+the step's. The annotation is written as the file already names it: by
+its import, else in full. The function's name is made of the step's
+words. Japanese words and symbols are left out, as the helper reads
+Kotlin with a grammar that takes no Japanese in a name, and would not
+find the function; a step with no other word gives `implementation`.
+When a function of that class, or of the file's top level, already has
+the name, a number is added: `payCoinsToNow1`.
+
+The step is no longer underlined as soon as the function is added, saved
+or not, when Zed's Kotlin extension is installed. Without it, Zed gives
+the helper no Kotlin text: the step is underlined until the Kotlin file
+is saved, and the place of the function is found in the file as last
+saved, so save a Kotlin file with unsaved changes before adding a
+function to it. Specifications and concepts are not changed, and
+their unsaved edits are kept. The list names at most ten files, by name;
+a file with no step function yet is not listed. When two listed files
+have the same name, their paths from the project's folder tell them
+apart. Nothing is offered for a step with no text.
 
 ## Changing a parameter
 
