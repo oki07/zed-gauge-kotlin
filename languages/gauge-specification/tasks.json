@@ -3,6 +3,10 @@
 // tool and runs `gauge run` there with the arguments given here. The whole
 // command is in "command", which Zed shows in the terminal in full. Edited
 // files are saved first, so that a run reads what the editor shows.
+//
+// Zed's task list does not follow this file's order: it lists the entries
+// run most recently first, then those that name more of Zed's variables
+// (ZED_FILE, ZED_ROW and the like, wherever they are used), then by label.
 [
   {
     // The button on the specification's heading (runnables.scm), and the

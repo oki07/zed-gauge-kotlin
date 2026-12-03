@@ -1,6 +1,34 @@
 // Zed offers an extension's tasks only while a file of their language is
-// open; the specification's are in gauge-specification/tasks.json.
+// open; the specification's are in gauge-specification/tasks.json, which
+// says how a run goes. A concept file has the entries that do not depend
+// on the open file, so that a run can be started again after a step is
+// fixed, and the preview.
 [
+  {
+    // The task list. Given no specification, Gauge runs the folders that
+    // `gauge_specs_dir` names in the project's env/default, `specs` when
+    // it names none.
+    "label": "Gauge: run all specifications",
+    "command": "gauge-kotlin-helper run",
+    "cwd": "$ZED_DIRNAME",
+    "save": "all"
+  },
+  {
+    // The task list. The same specifications in parallel streams, as many
+    // as Gauge chooses.
+    "label": "Gauge: run every specification in parallel",
+    "command": "gauge-kotlin-helper run --parallel",
+    "cwd": "$ZED_DIRNAME",
+    "save": "all"
+  },
+  {
+    // The task list. Gauge runs again what failed in the project's last
+    // run, with that run's options.
+    "label": "Gauge: rerun failed",
+    "command": "gauge-kotlin-helper run --failed",
+    "cwd": "$ZED_DIRNAME",
+    "save": "all"
+  },
   {
     // The task list. Gauge's Spectacle plugin makes an HTML page of the
     // file, which opens in the default browser. The terminal stays in the

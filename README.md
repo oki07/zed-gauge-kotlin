@@ -182,7 +182,10 @@ its steps: its undefined steps, and those of the concepts that only it
 uses, lose their underline until the error is fixed. A step with no text,
 such as the `* ` that Enter starts after a step, is underlined with
 Gauge's error "Step should not be blank"; Enter on a bare `* ` removes
-it. In a concept that a specification uses, Gauge also reports the empty
+it. A save, which a run does first, takes the blank after the `*` away
+([Formatting](#formatting)), and Enter on the lone `*` then neither
+removes it nor starts a step: delete it by hand. In a concept that a
+specification uses, Gauge also reports the empty
 step as having no implementation, and Zed's hover and status bar show
 that message; the diagnostics view lists both.
 
@@ -500,6 +503,12 @@ specification, also one outside a Gauge project, where the run stops at
 once and says so. After a run from a button, or from `editor: spawn
 nearest task`, Zed shows a check mark in the button's place when Gauge
 ended with success, and a cross when the run failed or did not start.
+A mark is the result of the last run started from that button or with
+that command, and only of that run: a run from the task list, "Gauge:
+rerun failed" included, leaves the marks as they were, and an edit of
+the file takes them all away. So after runs of both kinds the marks do
+not tell which scenarios pass now: a check mark can be from a run
+before a later one failed that scenario.
 Gauge's own code lenses that run or debug ("Run Spec", "Run Scenario"
 and the like), whose commands Zed cannot carry out, are left out, also
 with Zed's `code_lens` setting turned on: the buttons take their place.
@@ -528,7 +537,11 @@ when none does. Three more entries there run more than one specification:
   the stream that ran it, such as `[runner:  2]`; the rows of a data
   table, printed above the scenario that ran with them, do not, nor do
   the lines Gauge prints before the streams start and after they end,
-  such as the counts.
+  such as the counts. Gauge prints no ✔ or ✘ for the steps of a parallel
+  run, only the headings. A step that failed is printed as in any run,
+  with `Failed Step:`, `Specification:`, `Error Message:` and the stack
+  trace, but as the streams print at the same time, lines of another
+  stream can come between it and its scenario's heading.
 
 One more entry, "Gauge: rerun failed", runs `gauge run --failed`: Gauge
 runs again only what failed in the project's last run, however that run
@@ -544,6 +557,14 @@ Gauge keeps no failure for it. When Gauge keeps none from the last run,
 it says "No failed tests found." and the task fails, also after that
 run failed.
 
+While a concept file is open, the task list has "Gauge: run all
+specifications", "Gauge: run every specification in parallel" and
+"Gauge: rerun failed" too. Zed offers an extension's tasks only while a
+file of the extension's languages is open, and a Kotlin file is of Zed's
+Kotlin extension: with one open, the task list has none of these
+entries. A task of your own in `.zed/tasks.json`
+([below](#running-with-options)) is offered with any file open.
+
 Zed gives a task only the open file, not the files marked in the project
 panel, so several files marked there cannot be run together.
 
@@ -552,7 +573,8 @@ shows, and runs it as a task in its terminal.
 
 The terminal shows Gauge's output as Gauge prints it, in its colours:
 the specification's heading, each scenario's heading with a ✔ or ✘ for
-each step it ran (in a concept, for each step inside the concept), and
+each step it ran (in a concept, for each step inside the concept; a
+parallel run prints none, [above](#running-specifications)), and
 under a step that failed, the step (`Failed Step:`), the specification
 and the step's line in it (`Specification: specs/login.spec:12`), the
 error (`Error Message:`) and the stack trace. When a scenario failed,
@@ -563,6 +585,14 @@ the output, such as `specs/login.spec:12` or, in the stack trace,
 `LoginSteps.kt:23`, to open that file at that line. A stack trace names
 only the file, so with two files of that name in the folder open in Zed,
 Zed opens the first it finds.
+
+A scenario that Gauge skips, because one of its steps has no
+implementation, does not fail the run: Gauge ends with success, and
+`gauge run` has no option to fail on a skipped scenario. Zed then shows
+a check mark on the terminal's tab, and on the run button when the run
+started there, also when nothing ran (`Scenarios: 0 executed … 1
+skipped`). Read the counts at the end: a check mark does not say that
+every scenario ran.
 
 When the step that failed is inside a concept, `Failed Step:` is that
 step as the concept file writes it, such as
