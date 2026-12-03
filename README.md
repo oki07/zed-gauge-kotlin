@@ -562,7 +562,9 @@ specifications", "Gauge: run every specification in parallel" and
 "Gauge: rerun failed" too. Zed offers an extension's tasks only while a
 file of the extension's languages is open, and a Kotlin file is of Zed's
 Kotlin extension: with one open, the task list has none of these
-entries. A task of your own in `.zed/tasks.json`
+entries. There, `task: rerun` (cmd-alt-r) saves the edited files and
+runs the last task again, with the same file and line, such as after a
+step's implementation was fixed. A task of your own in `.zed/tasks.json`
 ([below](#running-with-options)) is offered with any file open.
 
 Zed gives a task only the open file, not the files marked in the project
