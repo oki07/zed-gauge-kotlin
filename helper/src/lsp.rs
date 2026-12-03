@@ -28,7 +28,8 @@
 //! received and as passed on. Requests for folding ranges and to prepare a
 //! rename, and the editor's requests about a Kotlin document, are answered
 //! by the helper and do not reach the daemon, nor does a rename while a
-//! specification or a concept is not saved, which the helper refuses. A
+//! specification or a concept is not saved, which the helper refuses when
+//! the editor prepares it, and again when it comes. A
 //! request for references, also in a Kotlin document, is answered
 //! by the helper from what it asks the daemon itself, under ids of its own
 //! whose answers the editor does not get; so is the command of the quick
@@ -810,14 +811,17 @@ fn from_editor_one(
         return;
     }
     let text_of = |uri: &str| lock(&shared.state).session.text(uri).map(str::to_string);
-    let answer = kotlin_files::answer(&value)
+    let answers = kotlin_files::answer(&value)
         .or_else(|| folding::answer(&value, text_of))
-        .or_else(|| rename::prepare(&value, text_of));
-    match answer {
-        Some(answer) => {
+        .map(|answer| vec![answer])
+        .or_else(|| rename::prepare(&value, text_of, || unsaved(shared)));
+    match answers {
+        Some(answers) => {
             log.line(&format!("zed -> helper {}", logged(&message.body)));
-            if let Err(error) = send(to_editor, &answer, "helper -> zed", log) {
-                log.line(&format!("writing to the editor failed: {error}"));
+            for answer in answers {
+                if let Err(error) = send(to_editor, &answer, "helper -> zed", log) {
+                    log.line(&format!("writing to the editor failed: {error}"));
+                }
             }
         }
         None if value["method"] == "textDocument/references" && value.get("id").is_some() => {

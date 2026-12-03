@@ -649,10 +649,12 @@ The rename stops with a message that says why, and nothing changes, for:
 - a step whose `@Step` text uses a constant or a string template, which
   other steps may share: change that text by hand;
 - a step whose function's parameters are not as many as its text's;
-- a step with two equal values (above);
-- any specification or concept open in Zed with unsaved changes. Gauge
-  reads every file it changes from disk, so save first. A rename leaves
-  the files it changed unsaved, so save them before the next one.
+- a step with two equal values (above).
+
+While a specification or a concept open in Zed has unsaved changes, F2
+on a step opens no field and a message names the files to save first:
+Gauge reads every file it changes from disk. A rename leaves the files
+it changed unsaved, so save them before the next one.
 
 F2 on a concept's heading, or on anything that is not a step, does
 nothing: Gauge renames steps only. In Kotlin files F2 is Zed's Kotlin

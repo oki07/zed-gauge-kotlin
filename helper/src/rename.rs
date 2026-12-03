@@ -13,7 +13,10 @@
 //! - A rename refused while a specification or a concept the editor has
 //!   open differs from its file. Gauge finds the step in the editor's text
 //!   but reads every file it rewrites from disk, so its edits would place
-//!   text computed from the saved file into the changed one.
+//!   text computed from the saved file into the changed one. It is refused
+//!   when Zed prepares it, before Zed opens a field for the new text, which
+//!   would be lost; and again when the rename comes, for a file changed
+//!   meanwhile.
 //! - Where each of Gauge's edits to a specification or a concept ends. Gauge
 //!   replaces a step from the start of its line to the length of the step
 //!   as Gauge itself would write it, counted in bytes: short of the line's
@@ -56,11 +59,18 @@ pub fn declare(answer: &mut Value) -> bool {
     }
 }
 
-/// The helper's answer to the editor's `textDocument/prepareRename` in a
+/// The helper's answers to the editor's `textDocument/prepareRename` in a
 /// specification or a concept, whose text `text_of` gives: the range of
-/// the step's text on the line asked about, or none. `None` when the
+/// the step's text on the line asked about, or none. None as well while
+/// the files `unsaved` gives are not saved, after the message that shows
+/// the editor why: Zed shows an error answer only as its own "Prepare
+/// rename via gauge failed", and opens no field for none. `None` when the
 /// message is no such request.
-pub fn prepare(message: &Value, text_of: impl FnOnce(&str) -> Option<String>) -> Option<Value> {
+pub fn prepare(
+    message: &Value,
+    text_of: impl FnOnce(&str) -> Option<String>,
+    unsaved: impl FnOnce() -> Vec<String>,
+) -> Option<Vec<Value>> {
     if message.get("method")? != "textDocument/prepareRename" {
         return None;
     }
@@ -70,11 +80,18 @@ pub fn prepare(message: &Value, text_of: impl FnOnce(&str) -> Option<String>) ->
     language(uri)?;
     let line = params["position"]["line"].as_u64()?;
     let range = text_of(uri).and_then(|text| step_text(uri, &text, line));
-    let result = range.map_or(Value::Null, |(start, end)| {
-        json!({"start": {"line": line, "character": start},
-               "end": {"line": line, "character": end}})
-    });
-    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    let answer = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
+    let Some((start, end)) = range else {
+        return Some(vec![answer(Value::Null)]);
+    };
+    let unsaved = unsaved();
+    if !unsaved.is_empty() {
+        return Some(vec![shown(&save_first(&unsaved)), answer(Value::Null)]);
+    }
+    Some(vec![answer(json!({
+        "start": {"line": line, "character": start},
+        "end": {"line": line, "character": end},
+    }))])
 }
 
 /// The specifications and concepts among the editor's open `documents`
@@ -116,21 +133,31 @@ pub fn under(path: &Path, root: &Path) -> PathBuf {
 /// The answer to the editor's rename request `request` while the files
 /// `unsaved` are not saved, and the message that shows the editor why.
 pub fn refused(request: &Value, unsaved: &[String]) -> (Value, Value) {
+    let message = save_first(unsaved);
+    (
+        json!({"jsonrpc": "2.0", "id": request["id"],
+               "error": {"code": REQUEST_FAILED, "message": message}}),
+        shown(&message),
+    )
+}
+
+/// Why a rename is refused while the files `unsaved` are not saved.
+fn save_first(unsaved: &[String]) -> String {
     let files = match unsaved {
         [one] => one.clone(),
         [first @ .., last] if unsaved.len() <= 3 => format!("{} and {last}", first.join(", ")),
         _ => format!("{} and {} more", unsaved[..2].join(", "), unsaved.len() - 2),
     };
-    let message = format!(
+    format!(
         "Save {files} first: Gauge renames a step in the specifications and concepts as they \
          are saved."
-    );
-    (
-        json!({"jsonrpc": "2.0", "id": request["id"],
-               "error": {"code": REQUEST_FAILED, "message": message}}),
-        json!({"jsonrpc": "2.0", "method": "window/showMessage",
-               "params": {"type": 1, "message": message}}),
     )
+}
+
+/// The message that shows the editor `message` as an error.
+fn shown(message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "window/showMessage",
+           "params": {"type": 1, "message": message}})
 }
 
 /// Ends each of the daemon's edits to a specification or a concept in its
@@ -264,7 +291,10 @@ mod tests {
         let request = json!({"jsonrpc": "2.0", "id": 7, "method": "textDocument/prepareRename",
                              "params": {"textDocument": {"uri": uri},
                                         "position": {"line": line, "character": 0}}});
-        let answer = prepare(&request, |_| Some(text.to_string())).expect("an answer");
+        let answers = prepare(&request, |_| Some(text.to_string()), Vec::new).expect("an answer");
+        let [answer] = answers.as_slice() else {
+            panic!("{answers:?}");
+        };
         assert_eq!(answer["id"], 7);
         answer["result"].clone()
     }
@@ -301,10 +331,40 @@ mod tests {
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/prepareRename",
                              "params": {"textDocument": {"uri": "file:///p/A.kt"},
                                         "position": {"line": 0, "character": 0}}});
-        assert_eq!(prepare(&request, |_| Some("* a".into())), None);
+        assert_eq!(prepare(&request, |_| Some("* a".into()), Vec::new), None);
         let other = json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/rename",
                            "params": {"textDocument": {"uri": "file:///p/a.spec"}}});
-        assert_eq!(prepare(&other, |_| Some("* a".into())), None);
+        assert_eq!(prepare(&other, |_| Some("* a".into()), Vec::new), None);
+    }
+
+    #[test]
+    fn no_rename_is_prepared_while_a_file_is_not_saved() {
+        let request = |line: u64| {
+            json!({"jsonrpc": "2.0", "id": 9, "method": "textDocument/prepareRename",
+                   "params": {"textDocument": {"uri": "file:///p/specs/a.spec"},
+                              "position": {"line": line, "character": 3}}})
+        };
+        let unsaved = || vec!["specs/b.spec".to_string()];
+        let message = "Save specs/b.spec first: Gauge renames a step in the specifications and \
+                       concepts as they are saved.";
+        assert_eq!(
+            prepare(&request(4), |_| Some(SPEC.to_string()), unsaved),
+            Some(vec![
+                json!({"jsonrpc": "2.0", "method": "window/showMessage",
+                       "params": {"type": 1, "message": message}}),
+                json!({"jsonrpc": "2.0", "id": 9, "result": null}),
+            ])
+        );
+        // Off a step nothing would be renamed: nothing is said.
+        let off = prepare(
+            &request(2),
+            |_| Some(SPEC.to_string()),
+            || panic!("the files were looked at"),
+        );
+        assert_eq!(
+            off,
+            Some(vec![json!({"jsonrpc": "2.0", "id": 9, "result": null})])
+        );
     }
 
     #[test]
