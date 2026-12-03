@@ -143,9 +143,11 @@ pub fn create(
 }
 
 /// Whether `text`, a file's text as the editor has it, is the file's text
-/// on disk.
+/// on disk. Line ends do not count: a CRLF file's text reaches the helper
+/// with `\r\n` from Zed, and may reach it with `\n`.
 pub fn saved(path: &Path, text: &str) -> bool {
-    fs::read_to_string(path).is_ok_and(|saved| saved.replace("\r\n", "\n") == text)
+    let lines = |text: &str| text.replace("\r\n", "\n");
+    fs::read_to_string(path).is_ok_and(|saved| lines(&saved) == lines(text))
 }
 
 /// The edit that adds `heading` after `text`, a file's text, as Gauge adds
@@ -401,6 +403,21 @@ mod tests {
         );
         assert!(editor.shown.is_empty());
         assert_eq!(fs::read_to_string(&file).unwrap(), SAVED);
+    }
+
+    #[test]
+    fn a_file_with_crlf_line_ends_is_saved_whichever_line_ends_the_editor_sends() {
+        let dir = tempfile::tempdir().unwrap();
+        let crlf = dir.path().join("crlf.spec");
+        let lf = dir.path().join("lf.spec");
+        fs::write(&crlf, "# S\r\n## A\r\n* a\r\n").unwrap();
+        fs::write(&lf, "# S\n## A\n* a\n").unwrap();
+        // Zed sends a CRLF file's text with its `\r\n`.
+        assert!(saved(&crlf, "# S\r\n## A\r\n* a\r\n"));
+        assert!(saved(&crlf, "# S\n## A\n* a\n"));
+        assert!(saved(&lf, "# S\r\n## A\r\n* a\r\n"));
+        assert!(!saved(&crlf, "# S\r\n## A\r\n* a\r\n* b\r\n"));
+        assert!(!saved(&dir.path().join("none.spec"), "# S\r\n"));
     }
 
     #[test]

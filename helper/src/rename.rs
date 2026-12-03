@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use tree_sitter::{Node, Parser, Tree};
 
 use crate::columns;
+use crate::concept;
 use crate::router::path_of;
 
 /// The error code of a refused rename: the protocol's "the request failed".
@@ -100,15 +101,11 @@ pub fn unsaved<'a>(
     documents: impl Iterator<Item = (&'a str, &'a str)>,
     root: &Path,
 ) -> Vec<String> {
-    // A file's `\r\n` may reach the helper as `\n`: they count as one.
-    let lines = |text: &str| text.replace("\r\n", "\n");
     documents
         .filter(|(uri, _)| language(uri).is_some())
         .filter_map(|(uri, text)| {
             let path = path_of(uri)?;
-            let saved = fs::read_to_string(&path).ok();
-            (saved.map(|saved| lines(&saved)) != Some(lines(text)))
-                .then(|| under(&path, root).display().to_string())
+            (!concept::saved(&path, text)).then(|| under(&path, root).display().to_string())
         })
         .collect()
 }
