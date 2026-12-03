@@ -153,6 +153,22 @@ be read, for example
 and the steps that use that text are shown as undefined in the
 specifications. The diagnostics view lists both.
 
+A step function must take as many parameters as each of its texts has,
+one for each `<...>`; otherwise Gauge's Java runner fails the step when
+it runs it. A function that does not is underlined as an error on its
+parameter list, once for each text it does not match, for example
+
+> Parameter count mismatch (found 1 expected 2) with step annotation:
+> 'The word <word> has <expectedCount> vowels.'
+
+where found is the function's count and expected the text's. The mark
+goes as soon as the function or the text is fixed, saved or not. It is
+not given while the parameter list does not parse, as while a parameter
+is being typed, nor on a function with a receiver (`fun
+String.step(...)`), whose receiver the runner passes as a parameter.
+Without Zed's Kotlin extension, Zed gives the helper no Kotlin text:
+this mark and the warning above then follow the saved files.
+
 Go to definition on a step opens its Kotlin function. Put the caret on
 the step's line: in the rows of a table under the step, as on any other
 line that is not a step, it does nothing.
