@@ -1454,6 +1454,93 @@ A name takes `color`, `background_color`, `font_style` (`"italic"`) and
 `font_weight` (such as `700`). Give each theme you switch between, a light
 and a dark one for example, an entry of its own.
 
+## Compared with Gauge's IntelliJ plugin
+
+What JetBrains' Gauge plugin for IntelliJ does, this extension does as
+Zed allows, or not at all where Zed has nothing to do it with.
+
+Done differently:
+
+- File types: `.spec` and `.cpt` are two languages, with no file icon of
+  their own, as Zed takes icons from icon themes.
+- Colours: no settings page; each kind of text has a name a theme can
+  colour ([Colours](#colours)).
+- Tables: the snippets `:table:1` to `:table:6` put a table on the line
+  below, with a stop in every cell.
+- Headings: the snippets `:spec` and `:sce` insert an underlined heading
+  with its text selected.
+- New files: no New-file menu entries; the snippets `:specfile` and
+  `:cptfile` fill an empty file with Gauge's templates.
+- The Gauge executable: `gauge_path` in Zed's settings, otherwise `gauge`
+  on `PATH`, with a message when there is none.
+- Gauge's version: a message when Gauge is older than 0.9.0.
+- A stopped daemon: a message with its output and where to report it,
+  without buttons.
+- Settings: no settings page; Gauge's path and home are keys in Zed's
+  settings ([Where Gauge's tools are found](#where-gauges-tools-are-found)).
+- Steps from libraries: read from the class files of the JARs and class
+  folders on the build tool's classpath.
+- Undefined steps: Gauge's error over the step line, in specifications
+  and in the concepts they use.
+- Blank steps: Gauge's parse error, which hides the file's other errors
+  until it is fixed.
+- Files with errors: marked in the project panel by Zed, and on tabs with
+  two Zed settings ([Files with errors](#files-with-errors)).
+- Going to the implementation: go to definition opens the Kotlin function.
+- Completing a step: every step and concept Gauge knows, with values as
+  placeholders.
+- Completing a value: from the values in the file as last saved, those
+  that contain what is typed.
+- Completing a parameter name: from the file as last saved.
+- Folding: ranges given by the helper, with a Zed setting
+  ([Folding](#folding)).
+- Run buttons: on the specification heading and each scenario heading; a
+  click opens a menu whose first entry runs.
+- Running several specifications: tasks for all specifications and for
+  the current file's folder, as no task can take what is selected in the
+  project panel.
+- Run options: no configuration form; tasks with Gauge's command-line
+  options, which you copy and change
+  ([Running with options](#running-with-options)).
+- Running in parallel: a task with `--parallel`.
+- Running failures again: the task "Gauge: rerun failed".
+- Results: Gauge's output in the terminal, with no tree, durations or
+  hook entries, as an extension cannot add a panel.
+- Preview: a task builds the page with Spectacle and opens it in the
+  browser.
+- Installing Spectacle: the task "Gauge: install spectacle", which the
+  preview names when Spectacle is missing.
+- Finding usages: Zed's find all references, in the files as last saved.
+- Turning a value into a parameter: a code action with the caret in the
+  value, which leaves the new text unselected.
+- Turning a parameter into a value: a code action with the caret in the
+  parameter, which leaves the new text unselected.
+- Creating a step implementation: quick fixes, one for each Kotlin step
+  file and one for a new file.
+- Renaming a step: Zed's rename on the step, in place of a dialog.
+- Extracting a concept: a code action on steps selected in a
+  specification; not in a concept file, where Gauge's extractor fails.
+- Debugging: a debug entry for each run task, which attaches Zed's
+  debugger to the JVM.
+- `manifest.json`: Gauge's schema is given to Zed's JSON language server
+  for Gauge projects, and a problem shows as a warning.
+
+Not carried over:
+
+- Saving on Enter: Zed gives Gauge every edit without saving; a rename or
+  an extraction asks you to save first.
+- Notification groups: Zed has no settings for groups of messages.
+- Notifications during a run: Gauge gives them only in the output that
+  feeds IntelliJ's results tree; the terminal shows the same notices as
+  text.
+- Unused step and hook functions: the warnings come from the Kotlin
+  language server, which an extension cannot change.
+- Unused keys in `env` property files: Zed has no such check.
+- Setting up a project without Maven or Gradle: Zed has no module setup.
+- The New Project wizard: Zed has none; run `gauge init` in a terminal.
+- The wizard's Maven templates: part of the wizard, and for Java.
+- The wizard's Gradle template: part of the wizard, and for Java.
+
 ## Known limits
 
 - Java `@Step` methods in a Gauge project are not seen by Gauge's
