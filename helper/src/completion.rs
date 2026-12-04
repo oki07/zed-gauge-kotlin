@@ -22,6 +22,10 @@
 //! - inserts the values already typed, before the caret and after it, in
 //!   place of their parameters, so that only the parameters still to fill
 //!   are placeholders;
+//! - has as the default of each placeholder still to fill the value Gauge
+//!   shows the parameter by, as snippet text: Gauge puts in a value such
+//!   as `${order}` as it is, a snippet Zed cannot read, and Zed would then
+//!   put in the snippet's text, `"${0:${order}}"`, as it is;
 //! - is filtered by Zed by the step's text with the typed part as it was
 //!   typed, so that Zed's own filter by the word before the caret, which
 //!   minds capitals once that word has one, keeps what the helper kept;
@@ -77,10 +81,15 @@
 //! would put there, spaces at either end aside, Enter at the end of `Tags:
 //! smoke` starts the next line instead of taking `smoke` again.
 //!
-//! A list of values is marked incomplete as well, and a value typed in
-//! full gets an empty list: once the text from the opening quote to the
-//! caret is one of the values, with nothing of the value after the caret
-//! but its closing quote. While a list is open, Zed's Tab takes the
+//! In a list of values, the helper keeps only the values that begin with
+//! the text from the opening quote to the caret, whatever the case of their
+//! letters. Zed's own filter keeps any value that holds the typed
+//! characters in order: in a file with a value `9780141439563`, changing
+//! `"12"` to `"13"` would open a list of it, selected, and Enter would put
+//! it in place of `13`. The list is marked incomplete as well, and a value
+//! typed in full gets an empty list: once the text from the opening quote
+//! to the caret is one of the values, with nothing of the value after the
+//! caret but its closing quote. While a list is open, Zed's Tab takes the
 //! selected item, also in a placeholder of a step taken from the list,
 //! where taking the value typed would only put the caret after the closing
 //! quote; with no list, Tab moves to the next placeholder. A value that
@@ -93,8 +102,8 @@
 //! character part of that word, but a character outside ASCII that is not
 //! a letter or a digit, such as an arrow, still ends it; on a tags line it
 //! ends at any character but a letter, a digit, `_` and `:`. Where the
-//! typed value, name or tag holds one, the helper drops the items that do
-//! not hold all of it, its characters in order and whatever their case, as
+//! typed name or tag holds one, the helper drops the items that do not
+//! hold all of it, its characters in order and whatever their case, as
 //! Zed's filter matches, and marks the list incomplete: an item that held
 //! only the last word would replace the rest.
 //!
@@ -188,17 +197,17 @@ pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
                 changed |= end_at_the_caret(item, asked);
             }
         }
-        let narrowed = narrowed(items, asked, |c| {
-            c.is_alphanumeric() || c == '_' || c == ' ' || c.is_ascii_graphic()
-        });
         if closer == '"' {
+            begin_with_the_typed_value(items, asked);
             if items.iter().any(|item| puts_back_its_value(item, asked)) {
                 items.clear();
             }
             list["isIncomplete"] = true.into();
             return true;
         }
-        if narrowed {
+        if narrowed(items, asked, |c| {
+            c.is_alphanumeric() || c == '_' || c == ' ' || c.is_ascii_graphic()
+        }) {
             list["isIncomplete"] = true.into();
             changed = true;
         }
@@ -332,8 +341,8 @@ fn replaces_the_end_of(item: &Value, asked: &Asked) -> bool {
     })
 }
 
-/// Drops from `items`, a list whose edits start where the typed value, name
-/// or tag does, the items whose label does not hold it, when Zed's word
+/// Drops from `items`, a list whose edits start where the typed name or tag
+/// does, the items whose label does not hold it, when Zed's word
 /// does not take in all of it: when it holds a character that `in_word`
 /// says is not part of that word. Whether it did.
 fn narrowed(items: &mut Vec<Value>, asked: &Asked, in_word: fn(char) -> bool) -> bool {
@@ -350,6 +359,24 @@ fn narrowed(items: &mut Vec<Value>, asked: &Asked, in_word: fn(char) -> bool) ->
             .is_some_and(|label| holds_in_order(label, typed))
     });
     true
+}
+
+/// Keeps of `items`, a list of values whose edits start where the typed
+/// value does, the values that begin with it, whatever the case of their
+/// letters.
+fn begin_with_the_typed_value(items: &mut Vec<Value>, asked: &Asked) {
+    let Some((start, _)) = items.first().and_then(|item| edit_columns(item, asked)) else {
+        return;
+    };
+    let typed = slice(&asked.line.text, start, asked.caret);
+    items.retain(|item| {
+        item["label"].as_str().is_some_and(|label| {
+            let mut label = label.chars();
+            typed
+                .chars()
+                .all(|t| label.next().is_some_and(|c| same(c, t)))
+        })
+    });
 }
 
 /// Whether `text` holds the characters of `typed` in their order, not
@@ -578,9 +605,16 @@ fn fit(
     let Some(edit) = item.get_mut("textEdit") else {
         return Fit::Completes;
     };
+    let defaults: Vec<&str> = listed
+        .iter()
+        .filter_map(|part| match part {
+            Part::Parameter(text) => Some(&text[1..text.len() - 1]),
+            Part::Char(..) => None,
+        })
+        .collect();
     if let Some(inserted) = edit["newText"]
         .as_str()
-        .and_then(|snippet| with_values(snippet, &values))
+        .and_then(|snippet| with_values(snippet, &defaults, &values))
     {
         edit["newText"] = inserted.into();
     }
@@ -601,16 +635,30 @@ fn fit(
 /// Gauge's snippet `snippet` for a step with the parameters' values in
 /// `values` put in place of their placeholders: a value in quotes between
 /// the placeholder's quotes, a `<name>` instead of the placeholder and its
-/// quotes. `None` when the snippet does not have one quoted placeholder for
-/// each parameter, as Gauge writes them.
-fn with_values(snippet: &str, values: &[Option<&str>]) -> Option<String> {
+/// quotes. A placeholder still to fill keeps its default, as snippet text.
+///
+/// Gauge makes the label and the snippet of a step from the same text and
+/// the same values (`getParameterizeStepValue` and `addPlaceHolders` in its
+/// source): each parameter is `<value>` in the label and `"${n:value}"` in
+/// the snippet, the value as one of the step's uses gives it, in neither
+/// escaped. `defaults` holds those values, in the label's order, and each
+/// is put back escaped: a `$`, a `}` or a `\` in it, as in `${order}`,
+/// would make the snippet one that Zed cannot read, and Zed would put in
+/// its text as it is. `None` when the snippet does not have for each
+/// parameter, in turn, a quoted placeholder with its value, as Gauge
+/// writes them.
+fn with_values(snippet: &str, defaults: &[&str], values: &[Option<&str>]) -> Option<String> {
     let mut inserted = String::new();
     let mut rest = snippet;
-    let mut count = 0;
-    while let Some(at) = rest.find("\"${") {
-        let placeholder = &rest[at..];
-        let end = placeholder.find("}\"")? + 2;
-        let value = values.get(count)?;
+    for (default, value) in defaults.iter().zip(values) {
+        let at = rest.find("\"${")?;
+        let number = &rest[at + 3..];
+        let digits = number.find(|c: char| !c.is_ascii_digit())?;
+        let after = number[digits..]
+            .strip_prefix(':')
+            .and_then(|text| text.strip_prefix(default))
+            .and_then(|text| text.strip_prefix("}\""))
+            .filter(|_| digits > 0)?;
         inserted.push_str(&rest[..at]);
         match value {
             Some(value) if value.starts_with('"') => {
@@ -619,13 +667,19 @@ fn with_values(snippet: &str, values: &[Option<&str>]) -> Option<String> {
                 inserted.push('"');
             }
             Some(name) => inserted.push_str(&escaped(name)),
-            None => inserted.push_str(&placeholder[..end]),
+            None => {
+                inserted.push_str(&rest[at..at + 3 + digits + 1]);
+                inserted.push_str(&escaped(default));
+                inserted.push_str("}\"");
+            }
         }
-        rest = &placeholder[end..];
-        count += 1;
+        rest = after;
+    }
+    if defaults.len() != values.len() || rest.contains("\"${") {
+        return None;
     }
     inserted.push_str(rest);
-    (count == values.len()).then_some(inserted)
+    Some(inserted)
 }
 
 /// `text` as snippet text: with a `\` before each character a snippet
@@ -851,6 +905,65 @@ mod tests {
             plain(item["textEdit"]["newText"].as_str().unwrap()),
             "The word \"$5 a\\\"b}\" has \"count\" vowels."
         );
+    }
+
+    #[test]
+    fn a_value_given_as_a_parameter_s_default_is_put_in_as_snippet_text() {
+        // Gauge shows a step by the values of one of its uses, here
+        // `"${order}"`, and puts them in its snippet as they are: Zed would
+        // read `${order}` as a placeholder of its own, fail to read the
+        // snippet, and put in its text as it is.
+        let items = |end: u64| {
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"isIncomplete": false, "items": [
+                item("Step", "The warehouse ships the order <${order}>",
+                     "The warehouse ships the order \"${0:${order}}\"", end),
+                item("Step", "The shop records the order <${order}> as <cancelled>",
+                     "The shop records the order \"${1:${order}}\" as \"${0:cancelled}\"", end),
+                item("Step", "Note <a\\b {c}>", "Note \"${0:a\\b {c}}\"", end),
+            ]}})
+        };
+        let given = |text: &str| {
+            let asked = line(text);
+            let mut answer = items(asked.caret);
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            answer
+        };
+        let snippet = |answer: &Value, label: &str| {
+            the(answer, label)["textEdit"]["newText"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        for (text, label, inserted, put_in) in [
+            (
+                "* ",
+                "The warehouse ships the order <${order}>",
+                "The warehouse ships the order \"${0:\\${order\\}}\"",
+                "The warehouse ships the order \"${order}\"",
+            ),
+            (
+                "* the order",
+                "The shop records the order <${order}> as <cancelled>",
+                "The shop records the order \"${1:\\${order\\}}\" as \"${0:cancelled}\"",
+                "The shop records the order \"${order}\" as \"cancelled\"",
+            ),
+            (
+                "* as \"returned\"",
+                "The shop records the order <${order}> as <cancelled>",
+                "The shop records the order \"${1:\\${order\\}}\" as \"returned\"",
+                "The shop records the order \"${order}\" as \"returned\"",
+            ),
+            (
+                "* note",
+                "Note <a\\b {c}>",
+                "Note \"${0:a\\\\b {c\\}}\"",
+                "Note \"a\\b {c}\"",
+            ),
+        ] {
+            let answer = given(text);
+            assert_eq!(snippet(&answer, label), inserted, "{text}");
+            assert_eq!(plain(&snippet(&answer, label)), put_in, "{text}");
+        }
     }
 
     #[test]
@@ -1293,15 +1406,29 @@ mod tests {
 
     #[test]
     fn a_closed_value_or_name_is_replaced_whole() {
-        for text in [
-            "* The word \"|gauge\" has \"3\" vowels.",
-            "* The word \"ga|uge\" has \"3\" vowels.",
-            "* Go to \"/baskets/$|{basket}\" now",
-            "* The name <|first name> has \"3\" letters",
-            "* The name <fir|st name>",
-            "* Say \"a \\\" b|\" and \"c\"",
+        for (text, labels) in [
+            (
+                "* The word \"|gauge\" has \"3\" vowels.",
+                ["gauge", "snap"].as_slice(),
+            ),
+            (
+                "* The word \"ga|uge\" has \"3\" vowels.",
+                &["gauge", "gaze"],
+            ),
+            (
+                "* Go to \"/baskets/$|{basket}\" now",
+                &["/baskets/${basket}"],
+            ),
+            (
+                "* The name <|first name> has \"3\" letters",
+                &["first name", "snap"],
+            ),
+            ("* The name <fir|st name>", &["first name", "snap"]),
+            // Gauge's edit starts after the last quote before the caret,
+            // here the one after a `\`.
+            ("* Say \"a \\\" b|\" and \"c\"", &[" bc"]),
         ] {
-            let (mut answer, asked) = parameters_at(text, &["gauge", "snap", "first name"]);
+            let (mut answer, asked) = parameters_at(text, labels);
             let expected = as_given(answer.clone());
             let changed = expected != answer;
             assert_eq!(super::answer(&mut answer, &asked), changed, "{text}");
@@ -1311,20 +1438,45 @@ mod tests {
 
     #[test]
     fn an_unclosed_value_or_name_is_replaced_up_to_the_caret() {
-        for (text, start, caret) in [
-            ("* The word \"gauge\" has \"3\" <|letters.", 28, 28),
-            ("* The word \"gauge\" has \"3\" <le|tters.", 28, 30),
-            ("* Write \"|on the label", 9, 9),
-            ("* Write \"ha|ndle on the label", 9, 11),
+        for (text, start, caret, labels) in [
+            (
+                "* The word \"gauge\" has \"3\" <|letters.",
+                28,
+                28,
+                ["letters", "box"].as_slice(),
+            ),
+            (
+                "* The word \"gauge\" has \"3\" <le|tters.",
+                28,
+                30,
+                &["letters", "box"],
+            ),
+            ("* Write \"|on the label", 9, 9, &["gauge", "snap"]),
+            ("* Write \"ha|ndle on the label", 9, 11, &["handle", "Hat"]),
             // Followed by another value or name: its closing quote or `>`
             // is not this one's.
-            ("* The word \"|gauge has \"3\" vowels.", 12, 12),
-            ("* The word \"ga|uge has \"3\" and \"4\" vowels.", 12, 14),
-            ("* The name <|first has <letters> letters", 12, 12),
+            (
+                "* The word \"|gauge has \"3\" vowels.",
+                12,
+                12,
+                &["gauge", "snap"],
+            ),
+            (
+                "* The word \"ga|uge has \"3\" and \"4\" vowels.",
+                12,
+                14,
+                &["gauge"],
+            ),
+            (
+                "* The name <|first has <letters> letters",
+                12,
+                12,
+                &["first", "box"],
+            ),
             // Columns count UTF-16 code units: the emoji is two.
-            ("* \u{1f4da} <b|ox", 6, 7),
+            ("* \u{1f4da} <b|ox", 6, 7, &["box", "snap"]),
         ] {
-            let (mut answer, asked) = parameters_at(text, &["gauge", "snap", "box"]);
+            let (mut answer, asked) = parameters_at(text, labels);
             let mut expected = as_given(answer.clone());
             for item in expected["result"]["items"].as_array_mut().unwrap() {
                 item["textEdit"]["range"]["end"]["character"] = caret.into();
@@ -1336,36 +1488,40 @@ mod tests {
     }
 
     #[test]
-    fn a_value_or_name_with_a_character_that_ends_zeds_word_narrows_the_list() {
-        // Every printable ASCII character is part of Zed's word inside a
-        // value or a name: Gauge's list is left to Zed's filter.
-        for text in [
-            "* Go to \"/baskets/$|\"",
-            "* Mail \"a.b-c@example.test {x} [y] ~|\"",
-            "* Write \"handle w|",
-            "* The name <e-mail (wo|rk)>",
+    fn a_list_of_values_holds_the_values_that_begin_with_the_typed_one_whatever_the_case() {
+        let isbn = "9780141439563";
+        for (text, kept) in [
+            // Not a value that only holds the typed characters in order.
+            ("* The stock is \"13|\"", [].as_slice()),
+            ("* The stock is \"97|\"", [isbn].as_slice()),
+            (
+                "* The stock is \"|\"",
+                &["12", isbn, "/baskets", "/baskets/${basket}"],
+            ),
+            ("* The stock is \"1|\"", &["12"]),
+            ("* Go to \"/baskets/$|\"", &["/baskets/${basket}"]),
+            ("* Go to \"/BAS|\"", &["/baskets", "/baskets/${basket}"]),
+            // Only the part before the caret is matched: a value taken
+            // replaces the rest too.
+            ("* Go to \"/b|ooks\"", &["/baskets", "/baskets/${basket}"]),
         ] {
-            let (mut answer, asked) = parameters_at(text, &["/baskets", "/books", "e-mail"]);
-            let expected = as_given(answer.clone());
-            let changed = expected != answer;
-            assert_eq!(super::answer(&mut answer, &asked), changed, "{text}");
-            assert_eq!(answer, expected, "{text}");
+            let (mut answer, asked) =
+                parameters_at(text, &["12", isbn, "/baskets", "/baskets/${basket}"]);
+            assert!(super::answer(&mut answer, &asked), "{text}");
+            assert_eq!(labels(&answer), kept, "{text}");
+            assert_eq!(answer["result"]["isIncomplete"], true, "{text}");
         }
-        // An arrow, an emoji, an ideographic space or an ideographic full
-        // stop ends it: the items that do not hold the whole typed value,
-        // its characters in order and whatever their case, are dropped.
+        // Also with a character that ends Zed's word there, such as an
+        // arrow, an emoji, an ideographic space or an ideographic full stop.
         for (text, kept) in [
             (
                 "* Write \"left \u{2192} u|\" on the label",
                 ["left \u{2192} up", "LEFT \u{2192} UNDER"].as_slice(),
             ),
-            ("* Write \"\u{1f4da}b|\"", ["\u{1f4da} box"].as_slice()),
-            ("* Write \"a\u{3000}|\"", ["a\u{3000}b"].as_slice()),
-            ("* Write \"\u{3002}x|", [].as_slice()),
-            (
-                "* The name <first\u{2014}n|>",
-                ["first\u{2014}name"].as_slice(),
-            ),
+            ("* Write \"\u{1f4da} b|\"", &["\u{1f4da} box"]),
+            ("* Write \"\u{1f4da}b|\"", &[]),
+            ("* Write \"a\u{3000}|\"", &["a\u{3000}b"]),
+            ("* Write \"\u{3002}x|", &[]),
         ] {
             let (mut answer, asked) = parameters_at(
                 text,
@@ -1376,14 +1532,41 @@ mod tests {
                     "up",
                     "\u{1f4da} box",
                     "a\u{3000}b",
-                    "first\u{2014}name",
-                    "name",
                 ],
             );
             assert!(super::answer(&mut answer, &asked), "{text}");
             assert_eq!(labels(&answer), kept, "{text}");
             assert_eq!(answer["result"]["isIncomplete"], true, "{text}");
         }
+    }
+
+    #[test]
+    fn a_name_with_a_character_that_ends_zeds_word_narrows_the_list() {
+        // Every printable ASCII character is part of Zed's word inside a
+        // name: Gauge's list is left to Zed's filter.
+        let (mut answer, asked) =
+            parameters_at("* The name <e-mail (wo|rk)>", &["/baskets", "e-mail"]);
+        let expected = answer.clone();
+        assert!(!super::answer(&mut answer, &asked));
+        assert_eq!(answer, expected);
+        // An em dash ends it: the names that do not hold the whole typed
+        // name, its characters in order and whatever their case, are
+        // dropped.
+        let (mut answer, asked) = parameters_at(
+            "* The name <first\u{2014}n|>",
+            &[
+                "first\u{2014}name",
+                "name",
+                "FIRST\u{2014}NUMBER",
+                "first name",
+            ],
+        );
+        assert!(super::answer(&mut answer, &asked));
+        assert_eq!(
+            labels(&answer),
+            ["first\u{2014}name", "FIRST\u{2014}NUMBER"]
+        );
+        assert_eq!(answer["result"]["isIncomplete"], true);
     }
 
     #[test]
@@ -1438,7 +1621,7 @@ mod tests {
     }
 
     #[test]
-    fn the_characters_of_a_typed_value_are_held_in_order_whatever_their_case() {
+    fn the_characters_of_a_typed_name_or_tag_are_held_in_order_whatever_their_case() {
         assert!(holds_in_order("/baskets/${basket}", "/b$"));
         assert!(holds_in_order("LEFT \u{2192} UNDER", "left \u{2192} u"));
         assert!(!holds_in_order("/baskets", "/baskets/$"));
@@ -1499,9 +1682,18 @@ mod tests {
 
     #[test]
     fn a_snippet_without_a_placeholder_for_each_parameter_is_left_as_it_is() {
-        assert_eq!(with_values("Say \"${1:a}\"", &[Some("\"x\""), None]), None);
-        assert_eq!(with_values("Say it", &[Some("\"x\"")]), None);
-        assert_eq!(with_values("Say it", &[]), Some("Say it".to_string()));
+        let say = |snippet, defaults: &[&str], values: &[Option<&str>]| {
+            with_values(snippet, defaults, values)
+        };
+        assert_eq!(
+            say("Say \"${1:a}\"", &["a", "b"], &[Some("\"x\""), None]),
+            None
+        );
+        assert_eq!(say("Say it", &["x"], &[Some("\"x\"")]), None);
+        assert_eq!(say("Say \"${0:a}\"", &["b"], &[None]), None);
+        assert_eq!(say("Say \"${a}\"", &["a"], &[None]), None);
+        assert_eq!(say("Say \"${0:a}\" \"${0:b}\"", &["a"], &[None]), None);
+        assert_eq!(say("Say it", &[], &[]), Some("Say it".to_string()));
     }
 
     #[test]

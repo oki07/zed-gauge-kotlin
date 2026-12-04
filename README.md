@@ -277,8 +277,8 @@ case of its letters; a value typed in quotes stands for any parameter, so
 one, with Enter or Tab, puts its text in place of what you typed, keeps
 the values you typed, and selects the first parameter still to fill; Tab
 moves to the next one. A value you type there that the file already
-has, or that no value of the file holds, leaves no list, and Tab moves
-on. One that is only part of a longer value opens the list of values
+has, or that no value of the file begins with, leaves no list, and Tab
+moves on. One that only begins a longer value opens the list of values
 ([below](#completing-a-value)): Tab then takes the selected value and
 puts the caret after its closing quote. To move on with the list open,
 run `editor: next snippet tabstop` from the command palette; Escape
@@ -318,9 +318,10 @@ does not get the key: run the command from the command palette, or give
 Inside the quotes of a step's parameter, completion lists the values that
 the steps of the same file already have in quotes, each marked `static`.
 Typing the opening quote opens the list, and what you type after it,
-spaces and symbols included, narrows it to the values that have its
-characters in the same order, whatever their case: `/baskets/$` keeps
-`/baskets/${basket}` and leaves out `/baskets`. When no value is left,
+spaces and symbols included, narrows it to the values that begin with
+it, whatever the case of their letters: `/baskets/$` keeps
+`/baskets/${basket}` and leaves out `/baskets`, and `13` typed over `12`
+lists no `9780141439563`. When no value is left,
 the list closes and Enter does what it does without one. It closes as
 well once what you typed is one of the values exactly, also when a
 longer value begins with it; a value that only begins a longer one keeps
