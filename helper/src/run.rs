@@ -58,7 +58,9 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut gauge = match gauge(args, &here, &Terminal) {
+    // A task's environment is the process's own, which the build tool and
+    // Gauge inherit.
+    let mut gauge = match gauge(args, &[], &here, &Terminal) {
         Ok((gauge, _)) => gauge,
         Err(code) => return code,
     };
@@ -69,11 +71,13 @@ pub fn run(args: &[String]) -> ExitCode {
 
 /// `gauge run <args>` in the Gauge project that holds `here`, with the
 /// classpath its build tool gives after compiling it, and that project's
-/// folder; the command is said as the user would type it. When `here` is in
-/// no project or the build fails, says why and gives the code the run ends
-/// with.
+/// folder; the command is said as the user would type it. The build tool
+/// and Gauge get the variables `env` on top of the process's environment.
+/// When `here` is in no project or the build fails, says why and gives the
+/// code the run ends with.
 pub fn gauge(
     args: &[String],
+    env: &[(String, String)],
     here: &Path,
     report: &dyn Report,
 ) -> Result<(Command, PathBuf), ExitCode> {
@@ -82,9 +86,13 @@ pub fn gauge(
         return Err(ExitCode::FAILURE);
     };
     let mut gauge = Command::new("gauge");
-    gauge.arg("run").args(args).current_dir(project);
+    gauge
+        .arg("run")
+        .args(args)
+        .envs(env.iter().cloned())
+        .current_dir(project);
     if let Some(tool) = classpath::tool(project) {
-        let entries = compile(&classpath::build(tool, project), project, report)?;
+        let entries = compile(&classpath::build(tool, project), env, project, report)?;
         let entries: Vec<Cow<str>> = entries.iter().map(|e| e.to_string_lossy()).collect();
         gauge.env(CLASSPATH, entries.join(":"));
     }
@@ -121,13 +129,19 @@ fn not_in_a_project(path: &Path) -> String {
     )
 }
 
-/// Runs `build` in `project`, with what it prints passed on but its
-/// classpath, and gives the classpath's entries. When it fails or prints no
-/// classpath, says so and gives the code the run ends with.
+/// Runs `build` in `project`, with the variables `env` on top of the
+/// process's environment and what it prints passed on but its classpath,
+/// and gives the classpath's entries. When it fails or prints no classpath,
+/// says so and gives the code the run ends with.
 ///
 /// The build tool stays in the process group of the run, so that stopping
 /// the task (or the debug session) stops it too.
-fn compile(build: &Attempt, project: &Path, report: &dyn Report) -> Result<Vec<PathBuf>, ExitCode> {
+fn compile(
+    build: &Attempt,
+    env: &[(String, String)],
+    project: &Path,
+    report: &dyn Report,
+) -> Result<Vec<PathBuf>, ExitCode> {
     let command = build.command();
     let stopped = |why: String| {
         report.err(&format!("Gauge was not started: `{command}` {why}."));
@@ -135,6 +149,7 @@ fn compile(build: &Attempt, project: &Path, report: &dyn Report) -> Result<Vec<P
     report.out(&format!("> {command}"));
     let mut child = match Command::new(&build.program)
         .args(build.args)
+        .envs(env.iter().cloned())
         .current_dir(project)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

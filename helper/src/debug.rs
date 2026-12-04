@@ -314,7 +314,15 @@ fn launch(session: &Arc<Session>, seq: u64, arguments: &Value) {
             }
         },
     };
-    let (mut gauge, project) = match run::gauge(&args, &here, &console) {
+    // The task's environment, which a run task's terminal has: for the
+    // build tool too.
+    let env: Vec<(String, String)> = arguments["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
+        .collect();
+    let (mut gauge, project) = match run::gauge(&args, &env, &here, &console) {
         Ok(prepared) => prepared,
         Err(_) => return fail(lock(&console.last_error).take()),
     };
@@ -326,13 +334,6 @@ fn launch(session: &Arc<Session>, seq: u64, arguments: &Value) {
             )));
         }
     };
-    if let Some(env) = arguments["env"].as_object() {
-        for (name, value) in env {
-            if let Some(value) = value.as_str() {
-                gauge.env(name, value);
-            }
-        }
-    }
     let mut child = match gauge
         .env("GAUGE_DEBUG_OPTS", port.to_string())
         .stdin(Stdio::null())

@@ -206,7 +206,7 @@ fn console(messages: &[Value]) -> Vec<String> {
 #[test]
 fn a_launch_runs_gauge_with_a_debug_port_and_the_adapter_attaches_to_it() {
     let (dir, project) =
-        setup("#!/bin/sh\necho 'No errors found.'\necho '/p/target/test-classes'\n");
+        setup("#!/bin/sh\necho \"No errors found. X ${X-none}\"\necho '/p/target/test-classes'\n");
     let mut session = Session::start(dir.path(), &dir.path().join("bin/adapter"));
     let initialize = session.request("initialize", json!({"adapterID": "Gauge"}));
     session.until(response_to(initialize));
@@ -286,7 +286,7 @@ fn a_launch_runs_gauge_with_a_debug_port_and_the_adapter_attaches_to_it() {
         printed("stdout"),
         [
             "stdout: > mvn -q test-compile gauge:classpath -DspecsDir=pom.xml".to_string(),
-            "stdout: No errors found.".to_string(),
+            "stdout: No errors found. X y".to_string(),
             "stdout: > gauge run specs/a.spec:4".to_string(),
             "stdout: Runner Ready for Debugging".to_string(),
             format!("stdout: Listening for transport dt_socket at address: {port}"),
