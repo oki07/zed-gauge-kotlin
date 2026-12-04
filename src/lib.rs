@@ -1,7 +1,9 @@
 //! The Gauge for Kotlin extension: starts the helper as the language server
 //! of Gauge specification and concept files, with the Gauge executable and
-//! the Gauge home the user's settings name, if any; and debugs the run tasks
-//! through the helper, with the Kotlin debug adapter as the JVM debugger.
+//! the Gauge home the user's settings name, if any; debugs the run tasks
+//! through the helper, with the Kotlin debug adapter as the JVM debugger;
+//! and has Zed's JSON language server check a Gauge project's
+//! `manifest.json`.
 
 use std::fs;
 
@@ -27,6 +29,16 @@ const ADAPTER: &str = "Gauge";
 /// The release of the Kotlin debug adapter (github.com/fwcd/kotlin-debug-adapter)
 /// that debugs the runner's JVM.
 const KOTLIN_DEBUG_ADAPTER: &str = "0.4.4";
+
+/// Zed's own JSON language server, which checks a Gauge project's
+/// `manifest.json` against the schema below.
+const JSON_SERVER: &str = "json-language-server";
+
+/// The schema of Gauge's `manifest.json`: `Language` (a string) required,
+/// `Plugins` (strings). It is `resources/schemas/gauge-1.0.json` of JetBrains'
+/// Gauge plugin for IntelliJ (github.com/JetBrains/intellij-plugins, Apache
+/// License 2.0), unchanged.
+const MANIFEST_SCHEMA: &str = include_str!("manifest-schema.json");
 
 struct GaugeKotlin;
 
@@ -75,6 +87,33 @@ impl zed::Extension for GaugeKotlin {
             env.push((SHELL_GAUGE_HOME.to_string(), shell));
         }
         Ok(zed::Command { command, args, env })
+    }
+
+    /// The manifest schema for Zed's JSON language server, attached to the
+    /// `manifest.json` at the root of the folder Zed opened when that folder
+    /// also holds `specs`, as JetBrains' Gauge plugin attaches it; never to
+    /// a web app's `manifest.json`.
+    fn language_server_additional_workspace_configuration(
+        &mut self,
+        _language_server_id: &LanguageServerId,
+        target_language_server_id: &LanguageServerId,
+        worktree: &Worktree,
+    ) -> Result<Option<serde_json::Value>> {
+        if target_language_server_id.as_ref() != JSON_SERVER
+            || !names_an_entry(&worktree.read_text_file("specs"))
+        {
+            return Ok(None);
+        }
+        let schema: serde_json::Value =
+            serde_json::from_str(MANIFEST_SCHEMA).map_err(|error| error.to_string())?;
+        Ok(Some(serde_json::json!({
+            "json": {
+                "schemas": [{
+                    "fileMatch": [file_match(&format!("{}/manifest.json", worktree.root_path()))],
+                    "schema": schema,
+                }]
+            }
+        })))
     }
 
     /// A run task of the specification (`gauge-kotlin-helper run ...`) as a
@@ -159,6 +198,30 @@ impl zed::Extension for GaugeKotlin {
             },
         })
     }
+}
+
+/// Whether Zed's read of a path in the folder it opened found an entry
+/// there. The extension interface lists no folder, but a folder fails to
+/// read as text ("Failed to read file ...") where a path with nothing there
+/// fails before ("no worktree entry ..."). Any other answer counts as
+/// nothing there, so the schema is never attached on a guess.
+fn names_an_entry(read: &Result<String, String>) -> bool {
+    match read {
+        Ok(_) => true,
+        Err(error) => error.starts_with("Failed to read file"),
+    }
+}
+
+/// A `fileMatch` pattern of the JSON language server that matches the file
+/// at this absolute path only. The server reads the pattern as a glob, so
+/// each glob character in the path becomes `?`, which matches it.
+fn file_match(path: &str) -> String {
+    path.chars()
+        .map(|c| match c {
+            '*' | '[' | ']' | '{' | '}' | '\\' => '?',
+            c => c,
+        })
+        .collect()
 }
 
 /// The arguments `gauge run` gets from a run task, or `None` for any other
@@ -270,6 +333,37 @@ mod tests {
                 "c d".to_string()
             ])
         );
+    }
+
+    #[test]
+    fn a_folder_or_file_is_an_entry_and_nothing_there_is_none() {
+        // The answers Zed gave for a `specs` folder and a missing path.
+        let folder = Err("Failed to read file /Users/demo/project/specs".to_string());
+        let missing = Err(r#"no worktree entry for path "specs""#.to_string());
+        assert!(names_an_entry(&folder));
+        assert!(names_an_entry(&Ok(String::new())));
+        assert!(!names_an_entry(&missing));
+        assert!(!names_an_entry(&Err("some other failure".to_string())));
+    }
+
+    #[test]
+    fn the_file_match_takes_glob_characters_of_the_path_as_any_character() {
+        assert_eq!(
+            file_match("/Users/demo/project/manifest.json"),
+            "/Users/demo/project/manifest.json"
+        );
+        assert_eq!(
+            file_match("/Users/demo/[old] {a,b} *x*/manifest.json"),
+            "/Users/demo/?old? ?a,b? ?x?/manifest.json"
+        );
+    }
+
+    #[test]
+    fn the_manifest_schema_requires_the_language_and_takes_plugins() {
+        let schema: serde_json::Value = serde_json::from_str(MANIFEST_SCHEMA).unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["Language"]));
+        assert_eq!(schema["properties"]["Language"]["type"], "string");
+        assert_eq!(schema["properties"]["Plugins"]["items"]["type"], "string");
     }
 
     #[test]

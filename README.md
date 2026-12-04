@@ -464,6 +464,32 @@ hides by default:
 
 With `"show_diagnostics": "errors"`, a tab is marked only for errors.
 
+## Checking manifest.json
+
+Zed's own JSON language server checks a Gauge project's `manifest.json`
+against the manifest schema of JetBrains' Gauge plugin for IntelliJ:
+`Language` must be there and be a string, and `Plugins`, when it is
+there, a list of strings. A missing `Language` or a field of the wrong
+type is underlined as a warning, as the JSON server shows every problem
+it finds against a schema. Other fields are left alone, as Gauge leaves
+them. Typing the quote of a new field name lists the fields of the
+schema the manifest does not have yet.
+
+The schema is given to the `manifest.json` at the root of the folder you
+open in Zed when that folder also holds `specs`, as the IntelliJ plugin
+decides, and not by `Language`, the field the schema checks. A web app's or a
+browser extension's `manifest.json` has no `specs` beside it and is not
+checked. No settings are needed.
+
+- A Gauge project in a folder below the one you opened is not checked:
+  Zed tells an extension about the opened folder only.
+- Zed gives the JSON server its schemas when the server starts. After you
+  make the `specs` folder of a new project, run `editor: restart language
+  server` in its `manifest.json`.
+- Gauge reads a field named in any case, such as `"language"`, but the
+  schema names `Language`: a manifest that names its language in another
+  case is underlined as missing `Language`, and Gauge runs it.
+
 ## Creating a step implementation
 
 On a step that is underlined because it has no implementation,
@@ -1446,6 +1472,9 @@ and a dark one for example, an entry of its own.
 - `extension.toml`, `languages/` and `src/` are the extension, compiled by
   Zed for `wasm32-wasip2`: `cargo build --release --target wasm32-wasip2`.
 - `src/lib.rs` has tests of its own: `cargo test`.
+- `src/manifest-schema.json` is `gauge/resources/schemas/gauge-1.0.json`
+  of [intellij-plugins](https://github.com/JetBrains/intellij-plugins)
+  (Apache License 2.0), unchanged.
 - `helper/` is the helper: `cd helper && cargo test`. It reads Gauge
   files with tree-sitter-gauge, for folding ranges, at the revision
   `helper/Cargo.toml` names; keep it the one `extension.toml` names.
