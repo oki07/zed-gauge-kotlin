@@ -531,8 +531,8 @@ with the `\` that a Kotlin string needs in front of it: for `* Return the
 order "${order}"` the annotation is `@Step("Return the order
 <\${order}>")`, whose text is `Return the order <${order}>`. Zed's Kotlin
 extension marks that `\$` with a warning, "An interpolation prefix can
-simplify the string": a suggestion to write the string with Kotlin's
-`$$"..."` instead, not an error; the string as written is right. There is
+simplify the string": a suggestion on how to write the string, not an
+error; the string as written is right, and the step is found. There is
 one parameter for each of the step's. The annotation is written as the
 file already names it: by its import, else in full. The function's name
 is made of the step's words. Japanese words and symbols are left out, as
