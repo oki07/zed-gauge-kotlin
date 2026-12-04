@@ -81,12 +81,13 @@
 //! would put there, spaces at either end aside, Enter at the end of `Tags:
 //! smoke` starts the next line instead of taking `smoke` again.
 //!
-//! In a list of values, the helper keeps only the values that begin with
-//! the text from the opening quote to the caret, whatever the case of their
-//! letters. Zed's own filter keeps any value that holds the typed
-//! characters in order: in a file with a value `9780141439563`, changing
-//! `"12"` to `"13"` would open a list of it, selected, and Enter would put
-//! it in place of `13`. The list is marked incomplete as well, and a value
+//! In a list of values, the helper keeps only the values that contain the
+//! text from the opening quote to the caret, in one piece and whatever the
+//! case of its letters, as the Gauge plugin for IntelliJ matches them.
+//! Zed's own filter keeps any value that holds the typed characters in
+//! order, however far apart: in a file with a value `9780141439563`,
+//! changing `"12"` to `"13"` would open a list of it, selected, and Enter
+//! would put it in place of `13`. The list is marked incomplete as well, and a value
 //! typed in full gets an empty list: once the text from the opening quote
 //! to the caret is one of the values, with nothing of the value after the
 //! caret but its closing quote. While a list is open, Zed's Tab takes the
@@ -198,7 +199,7 @@ pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
             }
         }
         if closer == '"' {
-            begin_with_the_typed_value(items, asked);
+            contain_the_typed_value(items, asked);
             if items.iter().any(|item| puts_back_its_value(item, asked)) {
                 items.clear();
             }
@@ -362,20 +363,17 @@ fn narrowed(items: &mut Vec<Value>, asked: &Asked, in_word: fn(char) -> bool) ->
 }
 
 /// Keeps of `items`, a list of values whose edits start where the typed
-/// value does, the values that begin with it, whatever the case of their
+/// value does, the values that contain it, whatever the case of their
 /// letters.
-fn begin_with_the_typed_value(items: &mut Vec<Value>, asked: &Asked) {
+fn contain_the_typed_value(items: &mut Vec<Value>, asked: &Asked) {
     let Some((start, _)) = items.first().and_then(|item| edit_columns(item, asked)) else {
         return;
     };
-    let typed = slice(&asked.line.text, start, asked.caret);
+    let typed = slice(&asked.line.text, start, asked.caret).to_lowercase();
     items.retain(|item| {
-        item["label"].as_str().is_some_and(|label| {
-            let mut label = label.chars();
-            typed
-                .chars()
-                .all(|t| label.next().is_some_and(|c| same(c, t)))
-        })
+        item["label"]
+            .as_str()
+            .is_some_and(|label| label.to_lowercase().contains(&typed))
     });
 }
 
@@ -1488,18 +1486,21 @@ mod tests {
     }
 
     #[test]
-    fn a_list_of_values_holds_the_values_that_begin_with_the_typed_one_whatever_the_case() {
+    fn a_list_of_values_holds_the_values_that_contain_the_typed_one_whatever_the_case() {
         let isbn = "9780141439563";
         for (text, kept) in [
             // Not a value that only holds the typed characters in order.
             ("* The stock is \"13|\"", [].as_slice()),
-            ("* The stock is \"97|\"", [isbn].as_slice()),
+            ("* The stock is \"9763|\"", &[]),
+            ("* The stock is \"97|\"", &[isbn]),
+            ("* The stock is \"956|\"", &[isbn]),
             (
                 "* The stock is \"|\"",
                 &["12", isbn, "/baskets", "/baskets/${basket}"],
             ),
-            ("* The stock is \"1|\"", &["12"]),
+            ("* The stock is \"1|\"", &["12", isbn]),
             ("* Go to \"/baskets/$|\"", &["/baskets/${basket}"]),
+            ("* Go to \"{BAS|\"", &["/baskets/${basket}"]),
             ("* Go to \"/BAS|\"", &["/baskets", "/baskets/${basket}"]),
             // Only the part before the caret is matched: a value taken
             // replaces the rest too.
@@ -1517,6 +1518,10 @@ mod tests {
             (
                 "* Write \"left \u{2192} u|\" on the label",
                 ["left \u{2192} up", "LEFT \u{2192} UNDER"].as_slice(),
+            ),
+            (
+                "* Write \"\u{2192} up|\"",
+                &["this way \u{2192} up", "left \u{2192} up"],
             ),
             ("* Write \"\u{1f4da} b|\"", &["\u{1f4da} box"]),
             ("* Write \"\u{1f4da}b|\"", &[]),
