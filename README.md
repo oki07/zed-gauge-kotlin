@@ -1052,8 +1052,9 @@ folder below it, name that folder in the task's `"cwd"`, such as
 
 ## Debugging
 
-Each run in the task list, but the one in parallel, can also be
-debugged, as with Debug instead of Run in IntelliJ: Zed's debugger
+Each run in the task list, but the one in parallel and the rerun of
+failures (see the limits below), can also be debugged, as with
+Debug instead of Run in IntelliJ: Zed's debugger
 stops at the breakpoints in your Kotlin step implementations and shows
 the stack and the variables there.
 
