@@ -7,8 +7,10 @@
 //! parameter is, and whether it is closed, is what the extension's own
 //! grammar (tree-sitter-gauge) says of the text the editor last sent. Only
 //! the parameter's two delimiters are replaced: its text stays as it was
-//! written, escapes included, and so does the caret. IntelliJ selects the
-//! text afterwards, which a code action cannot do.
+//! written, escapes included. The edit does not place the caret: Zed keeps
+//! it where it was, but for a caret right before a delimiter, which Zed
+//! puts after the new one, a column further on. IntelliJ selects the text
+//! afterwards, which a code action cannot do.
 
 use serde_json::{Value, json};
 use tree_sitter::{Node, Parser, Point};

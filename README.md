@@ -297,7 +297,8 @@ caret in front of `word` in `* Remember word "gauge"`, typing `t` lists
 the step Remember the word, and Enter gives `* Remember the word
 "gauge"`. While what follows the caret is in no step, or the step is
 already whole, as after a typo fix, the list stays closed and Enter
-breaks the line at the caret.
+breaks the line at the caret: Zed starts the new line with `* `, in front
+of what followed the caret.
 
 A step that is not in the list stays as you typed it: once what you
 typed is in no step, the list is closed, and Enter starts the next step.
@@ -524,14 +525,20 @@ fun payCoinsToNow(arg0: Any, arg1: Any) {
 
 The `@Step` text is the step's, with each parameter in angle brackets
 named by its value, as Gauge gives it; the names may be changed, as
-Gauge matches a step by its words. There is one parameter for each of
-the step's. The annotation is written as the file already names it: by
-its import, else in full. The function's name is made of the step's
-words. Japanese words and symbols are left out, as the helper reads
-Kotlin with a grammar that takes no Japanese in a name, and would not
-find the function; a step with no other word gives `implementation`.
-When a function of that class, or of the file's top level, already has
-the name, a number is added: `payCoinsToNow1`.
+Gauge matches a step by its words. A `$`, a `"` or a `\` in it is written
+with the `\` that a Kotlin string needs in front of it: for `* Return the
+order "${order}"` the annotation is `@Step("Return the order
+<\${order}>")`, whose text is `Return the order <${order}>`. Zed's Kotlin
+extension marks that `\$` with a warning, "An interpolation prefix can
+simplify the string": a suggestion to write the string with Kotlin's
+`$$"..."` instead, not an error; the string as written is right. There is
+one parameter for each of the step's. The annotation is written as the
+file already names it: by its import, else in full. The function's name
+is made of the step's words. Japanese words and symbols are left out, as
+the helper reads Kotlin with a grammar that takes no Japanese in a name,
+and would not find the function; a step with no other word gives
+`implementation`. When a function of that class, or of the file's top
+level, already has the name, a number is added: `payCoinsToNow1`.
 
 The step is no longer underlined as soon as the function is added, saved
 or not, when Zed's Kotlin extension is installed. Without it, Zed gives
@@ -628,9 +635,11 @@ unsaved changes: save it first. Other files may have unsaved changes;
 Gauge neither reads nor changes them.
 
 Gauge writes the specification back with LF line ends, also one that had
-CRLF. Each extraction adds to `logs/api.log` in the project, the log of
-the Gauge process that extracts, next to the `lsp.log` of Gauge's
-language server.
+CRLF. In a concept file with CRLF line ends, Gauge keeps the lines that
+were there and adds the concept with LF ones, so the file then has both.
+Each extraction adds to `logs/api.log` in the project, the log of the
+Gauge process that extracts, next to the `lsp.log` of Gauge's language
+server.
 
 ## Changing a parameter
 
