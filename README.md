@@ -786,8 +786,11 @@ example a table indented under its step.
 
 The run button in the gutter beside a specification's heading runs that
 specification, and the one beside a scenario's heading runs that scenario
-alone. The headings have one whether they are written with `#` and `##`
-or underlined; concept files have none. The buttons are in every
+alone. A click on it opens a menu of the run and, under it, the same run
+as a debug session ([below](#debugging)), as Zed does for its own
+languages with a debugger; the run is the first entry. The headings have
+one whether they are written with `#` and `##` or underlined; concept
+files have none. The buttons are in every
 specification, also one outside a Gauge project, where the run stops at
 once and says so. After a run from a button, or from `editor: spawn
 nearest task`, Zed shows a check mark in the button's place when Gauge

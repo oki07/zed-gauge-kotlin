@@ -22,6 +22,7 @@ const HELPER: &str = env!("CARGO_BIN_EXE_gauge-kotlin-helper");
 /// test has created `release` beside it.
 const GAUGE: &str = "#!/bin/sh\n\
      here=\"$(dirname \"$0\")\"\n\
+     echo $$ > \"$here/gauge-pid\"\n\
      echo \"gauge $* | in $PWD | classpath ${gauge_custom_classpath-none} | port \
      ${GAUGE_DEBUG_OPTS-none} | X ${X-none}\" > \"$here/gauge-call\"\n\
      echo 'Runner Ready for Debugging'\n\
@@ -369,4 +370,31 @@ fn an_adapter_that_cannot_start_fails_what_it_left_unanswered_with_what_it_said(
     );
     drop(session.input);
     session.child.wait().unwrap();
+}
+
+#[test]
+fn a_stop_while_gauge_runs_ends_gauge_too() {
+    let (dir, project) = setup("#!/bin/sh\necho '/p/target/test-classes'\n");
+    let mut session = Session::start(dir.path(), &dir.path().join("bin/adapter"));
+    let initialize = session.request("initialize", json!({}));
+    session.until(response_to(initialize));
+    let launch = session.request("launch", json!({"args": [], "cwd": project}));
+    session.request("configurationDone", json!({}));
+    session.until(response_to(launch));
+    let gauge = fs::read_to_string(dir.path().join("bin/gauge-pid")).unwrap();
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", gauge.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(alive(), "Gauge has not started");
+    let disconnect = session.request("disconnect", json!({"terminateDebuggee": true}));
+    session.until(response_to(disconnect));
+    session.child.wait().unwrap();
+    // Gauge, waiting for `release` that never comes, is gone at once.
+    assert!(!alive(), "Gauge is still running");
+    assert!(!dir.path().join("bin/release").exists());
 }

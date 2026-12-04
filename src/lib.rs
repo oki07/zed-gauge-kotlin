@@ -93,12 +93,14 @@ impl zed::Extension for GaugeKotlin {
             .into_iter()
             .map(|(name, value)| (name, value.into()))
             .collect();
-        let config = serde_json::json!({
+        let mut config = serde_json::json!({
             "request": "launch",
             "args": args,
-            "cwd": build_task.cwd,
             "env": env,
         });
+        if let Some(cwd) = build_task.cwd {
+            config["cwd"] = cwd.into();
+        }
         Some(DebugScenario {
             label: resolved_label,
             adapter: ADAPTER.to_string(),
@@ -138,16 +140,18 @@ impl zed::Extension for GaugeKotlin {
             .which(HELPER)
             .ok_or_else(|| format!("{HELPER} was not found on PATH. Install it with: {INSTALL}"))?;
         let adapter = kotlin_debug_adapter()?;
+        // A task with no folder of its own starts in the project's, as a
+        // run task in Zed's terminal does.
         let cwd = serde_json::from_str::<serde_json::Value>(&config.config)
             .map_err(|error| error.to_string())?
             .get("cwd")
             .and_then(serde_json::Value::as_str)
-            .map(str::to_string);
+            .map_or_else(|| worktree.root_path(), str::to_string);
         Ok(DebugAdapterBinary {
             command: Some(helper),
             arguments: vec!["debug".to_string(), "--adapter".to_string(), adapter],
             envs: worktree.shell_env(),
-            cwd,
+            cwd: Some(cwd),
             connection: None,
             request_args: StartDebuggingRequestArguments {
                 configuration: config.config,
