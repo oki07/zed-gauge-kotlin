@@ -212,9 +212,10 @@ fn names_an_entry(read: &Result<String, String>) -> bool {
     }
 }
 
-/// A `fileMatch` pattern of the JSON language server that matches the file
-/// at this absolute path only. The server reads the pattern as a glob, so
-/// each glob character in the path becomes `?`, which matches it.
+/// A `fileMatch` pattern of the JSON language server for the file at this
+/// absolute path. The server reads the pattern as a glob, so each glob
+/// character in the path becomes `?`, which matches any one character,
+/// that one included.
 fn file_match(path: &str) -> String {
     path.chars()
         .map(|c| match c {
