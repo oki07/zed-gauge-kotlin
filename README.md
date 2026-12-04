@@ -916,6 +916,15 @@ started there, also when nothing ran (`Scenarios: 0 executed … 1
 skipped`). Read the counts at the end: a check mark does not say that
 every scenario ran.
 
+For such a step Gauge prints, before the run, a `[ValidationError]`
+line with its file and line, and under "Add the following missing
+implementations to fix `Step implementation not found` errors." a stub
+in Java (`@Step("...")`, `public void ...(Object arg0)`), also in a
+Kotlin project: that is Gauge's own suggestion, from its Java runner.
+The quick fix "Create step implementation"
+([above](#creating-a-step-implementation)) writes the step as a Kotlin
+function.
+
 When the step that failed is inside a concept, `Failed Step:` is that
 step as the concept file writes it, such as
 `The word <word> has <count> vowels.`, and `Specification:` names the
@@ -1051,16 +1060,25 @@ the stack and the variables there.
 1. Set a breakpoint on a line of a step implementation:
    `editor: toggle breakpoint` (F9) with the caret on it, or a click left
    of the line number.
-2. In a specification, start the run as a debug session:
-   - `debugger: start` (F4) lists the run tasks under Debug: "Gauge: run"
-     and the file's path, "Gauge: run scenario at cursor", "Gauge: run
-     directory of this file", "Gauge: run all specifications" and
-     "Gauge: rerun failed", and tasks of your own that run
-     `gauge-kotlin-helper run` ([above](#running-with-options)).
-   - The menu of a heading's run button, or `editor: toggle code
-     actions` (cmd-.) on the heading, lists the heading's run twice: as
-     it is, and after "debug:", as in "debug: Gauge: run scenario at
-     cursor".
+2. In a specification, start the run as a debug session from a
+   heading's menu: a click on the run button beside the heading, or
+   `editor: toggle code actions` (cmd-.) with the caret on the heading,
+   lists the heading's run twice, as it is and after "debug:", as in
+   "debug: Gauge: run scenario at cursor". The "debug:" entry debugs
+   that heading's scenario or specification.
+
+   `debugger: start` (F4) lists the run tasks under Debug too: "Gauge:
+   run" and the file's path, "Gauge: run scenario at cursor", "Gauge: run
+   directory of this file", "Gauge: run all specifications", and tasks of
+   your own that run `gauge-kotlin-helper run`
+   ([above](#running-with-options)). It does not always offer the run you
+   want. Zed leaves out a task that has already run with the same
+   values, such as the same file and, for "Gauge: run scenario at
+   cursor", the same line: after a run, as from a heading's run button,
+   that run has no debug entry there. And an entry listed first, as
+   debugged recently, keeps the file and line it was first debugged
+   with: it debugs that scenario again, not the one at the caret. The
+   heading's menu has neither of these.
 
 The project is compiled as for a run, and `gauge run` starts with the
 same arguments, with a free port in `GAUGE_DEBUG_OPTS`: Gauge's Java
@@ -1089,6 +1107,11 @@ Limits of debugging:
   does not stop, nor does one in a file whose package differs from its
   folders.
 - The run in parallel has none: a debugged run is one stream.
+- "Gauge: rerun failed" has none either, nor a task of your own that
+  runs `--failed` or `--repeat`: Gauge then takes the options of the last
+  run, `--parallel` among them, and the runner of each stream would wait
+  for the debugger on the same port. To debug a scenario that failed,
+  use the "debug:" entry of its heading's menu.
 
 ## Previewing a file
 
