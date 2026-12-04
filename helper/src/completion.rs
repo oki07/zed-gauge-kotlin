@@ -24,7 +24,11 @@
 //!   are placeholders;
 //! - is filtered by Zed by the step's text with the typed part as it was
 //!   typed, so that Zed's own filter by the word before the caret, which
-//!   minds capitals once that word has one, keeps what the helper kept.
+//!   minds capitals once that word has one, keeps what the helper kept;
+//! - has no documentation where Gauge's only repeats its label, the step's
+//!   text: Zed shows a documentation of one line at the right of the item's
+//!   row, after the label and the detail (`Step` or `Concept`), so each row
+//!   would show its step twice.
 //!
 //! A step typed in full, one that an item would leave as it is, gets an
 //! empty list, even when a longer step holds it: Enter at the end of it
@@ -220,6 +224,13 @@ pub fn answer(answer: &mut Value, asked: &Asked) -> bool {
     );
     if typed_in_full {
         items.clear();
+    }
+    for item in items.iter_mut() {
+        if item.get("documentation") == item.get("label")
+            && let Some(item) = item.as_object_mut()
+        {
+            item.remove("documentation");
+        }
     }
     list["isIncomplete"] = true.into();
     true
@@ -757,14 +768,34 @@ mod tests {
         );
     }
 
+    /// Gauge's list ending at column `end`, marked incomplete and without
+    /// the documentation that repeats each label.
+    fn as_shown(end: u64) -> Value {
+        let mut expected = listed(end);
+        expected["result"]["isIncomplete"] = true.into();
+        for item in expected["result"]["items"].as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("documentation");
+        }
+        expected
+    }
+
     #[test]
-    fn an_empty_step_lists_every_item_as_gauge_gave_it_but_incomplete() {
-        let mut expected = listed(2);
-        expected["result"]["isIncomplete"] = true.into();
-        assert_eq!(answered("* "), expected);
-        let mut expected = listed(1);
-        expected["result"]["isIncomplete"] = true.into();
-        assert_eq!(answered("*"), expected);
+    fn an_empty_step_lists_every_item_as_gauge_gave_it_but_incomplete_and_undocumented() {
+        assert_eq!(answered("* "), as_shown(2));
+        assert_eq!(answered("*"), as_shown(1));
+    }
+
+    #[test]
+    fn an_item_keeps_a_documentation_that_says_more_than_its_label() {
+        let asked = line("* vowels in");
+        let mut answer = listed(asked.caret);
+        answer["result"]["items"][1]["documentation"] = "Lists the vowels.".into();
+        assert!(super::answer(&mut answer, &asked));
+        assert_eq!(
+            answer["result"]["items"][0]["documentation"],
+            "Lists the vowels."
+        );
+        assert_eq!(answer["result"]["items"][0]["detail"], "Step");
     }
 
     #[test]
@@ -1447,14 +1478,12 @@ mod tests {
     fn a_step_with_an_empty_label_is_dropped() {
         let asked = line("* ");
         let mut answer = listed(2);
-        let mut expected = answer.clone();
-        expected["result"]["isIncomplete"] = true.into();
         answer["result"]["items"]
             .as_array_mut()
             .unwrap()
             .push(item("Step", "", "", 2));
         assert!(super::answer(&mut answer, &asked));
-        assert_eq!(answer, expected);
+        assert_eq!(answer, as_shown(2));
     }
 
     #[test]
