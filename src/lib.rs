@@ -118,7 +118,8 @@ impl zed::Extension for GaugeKotlin {
 
     /// A run task of the specification (`gauge-kotlin-helper run ...`) as a
     /// debug task with its arguments, folder and environment. The task that
-    /// runs in parallel has none: a run is debugged in one stream.
+    /// runs in parallel has none, as a run is debugged in one stream, nor
+    /// has one that runs the last run again (see [`run_arguments`]).
     fn dap_locator_create_scenario(
         &mut self,
         _locator_name: String,
@@ -213,20 +214,26 @@ fn names_an_entry(read: &Result<String, String>) -> bool {
 }
 
 /// A `fileMatch` pattern of the JSON language server for the file at this
-/// absolute path. The server reads the pattern as a glob, so each glob
-/// character in the path becomes `?`, which matches any one character,
-/// that one included.
+/// absolute path. The server matches it against the file's URI with only
+/// `#` and `?` encoded (`%23`, `%3F`), as a glob, so each glob character in
+/// the path becomes `?`, which matches any one character, that one
+/// included.
 fn file_match(path: &str) -> String {
     path.chars()
         .map(|c| match c {
-            '*' | '[' | ']' | '{' | '}' | '\\' => '?',
-            c => c,
+            '#' => "%23".to_string(),
+            '?' => "%3F".to_string(),
+            '*' | '[' | ']' | '{' | '}' | '\\' => "?".to_string(),
+            c => c.to_string(),
         })
         .collect()
 }
 
 /// The arguments `gauge run` gets from a run task, or `None` for any other
-/// task and for the one that runs in parallel.
+/// task, for the one that runs in parallel, and for one that runs failures
+/// or the last run again (`--failed`, `--repeat`): Gauge takes the last
+/// run's options then, `--parallel` among them, and each stream's runner
+/// would wait for a debugger on the same port.
 fn run_arguments(task: &TaskTemplate) -> Option<Vec<String>> {
     let mut words = words(&task.command)?;
     words.extend(task.args.iter().cloned());
@@ -234,7 +241,12 @@ fn run_arguments(task: &TaskTemplate) -> Option<Vec<String>> {
         [helper, run, args @ ..]
             if helper == HELPER
                 && run == "run"
-                && !args.iter().any(|arg| arg == "--parallel" || arg == "-p") =>
+                && !args.iter().any(|arg| {
+                    matches!(
+                        arg.as_str(),
+                        "--parallel" | "-p" | "--failed" | "-f" | "--repeat"
+                    )
+                }) =>
         {
             Some(args.to_vec())
         }
@@ -348,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn the_file_match_takes_glob_characters_of_the_path_as_any_character() {
+    fn the_file_match_takes_glob_characters_as_any_character_and_encodes_hash_and_question_mark() {
         assert_eq!(
             file_match("/Users/demo/project/manifest.json"),
             "/Users/demo/project/manifest.json"
@@ -356,6 +368,10 @@ mod tests {
         assert_eq!(
             file_match("/Users/demo/[old] {a,b} *x*/manifest.json"),
             "/Users/demo/?old? ?a,b? ?x?/manifest.json"
+        );
+        assert_eq!(
+            file_match("/Users/demo/#1 why?/manifest.json"),
+            "/Users/demo/%231 why%3F/manifest.json"
         );
     }
 
@@ -368,10 +384,13 @@ mod tests {
     }
 
     #[test]
-    fn other_tasks_and_the_parallel_run_are_not_debugged() {
+    fn other_tasks_the_parallel_run_and_the_reruns_are_not_debugged() {
         let args = |command: &str| run_arguments(&task(command));
         assert_eq!(args("gauge-kotlin-helper run --parallel"), None);
         assert_eq!(args("gauge-kotlin-helper run -p specs"), None);
+        assert_eq!(args("gauge-kotlin-helper run --failed"), None);
+        assert_eq!(args("gauge-kotlin-helper run -f"), None);
+        assert_eq!(args("gauge-kotlin-helper run --repeat"), None);
         assert_eq!(args(r#"gauge-kotlin-helper preview "$ZED_FILE""#), None);
         assert_eq!(args("gauge install spectacle --dir /"), None);
         assert_eq!(args(r#"gauge-kotlin-helper run "unclosed"#), None);
