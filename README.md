@@ -28,7 +28,9 @@ from: this one and
 [tree-sitter-gauge](https://github.com/oki07/tree-sitter-gauge). Both are
 private, so git must be able to fetch them with your credentials (for
 example after `gh auth setup-git`). To preview a file as HTML, Gauge's
-Spectacle plugin too ([below](#previewing-a-file)).
+Spectacle plugin too ([below](#previewing-a-file)). To debug, nothing
+more: the extension downloads the debugger the first time
+([below](#debugging)).
 
 1. Install the helper:
 
@@ -799,7 +801,8 @@ not tell which scenarios pass now: a check mark can be from a run
 before a later one failed that scenario.
 Gauge's own code lenses that run or debug ("Run Spec", "Run Scenario"
 and the like), whose commands Zed cannot carry out, are left out, also
-with Zed's `code_lens` setting turned on: the buttons take their place.
+with Zed's `code_lens` setting turned on: the buttons take their place,
+and debug from their menu ([below](#debugging)).
 `editor: spawn nearest task` runs the scenario the caret is in, or
 the specification when the caret is in none of its scenarios. Both runs
 are in the task list (`task: spawn`) while a specification is open:
@@ -1008,6 +1011,55 @@ property of the same name.
 The task starts in the folder open in Zed. When the Gauge project is a
 folder below it, name that folder in the task's `"cwd"`, such as
 `"cwd": "$ZED_WORKTREE_ROOT/acceptance"`.
+
+## Debugging
+
+Each run in the task list, but the one in parallel, can also be
+debugged, as with Debug instead of Run in IntelliJ: Zed's debugger
+stops at the breakpoints in your Kotlin step implementations and shows
+the stack and the variables there.
+
+1. Set a breakpoint on a line of a step implementation:
+   `editor: toggle breakpoint` (F9) with the caret on it, or a click left
+   of the line number.
+2. In a specification, start the run as a debug session:
+   - `debugger: start` (F4) lists the run tasks under Debug: "Gauge: run"
+     and the file's path, "Gauge: run scenario at cursor", "Gauge: run
+     directory of this file", "Gauge: run all specifications" and
+     "Gauge: rerun failed", and tasks of your own that run
+     `gauge-kotlin-helper run` ([above](#running-with-options)).
+   - The menu of a heading's run button, or `editor: toggle code
+     actions` (cmd-.) on the heading, lists the heading's run twice: as
+     it is, and after "debug:", as in "debug: Gauge: run scenario at
+     cursor".
+
+The project is compiled as for a run, and `gauge run` starts with the
+same arguments, with a free port in `GAUGE_DEBUG_OPTS`: Gauge's Java
+runner then starts its JVM waiting for a debugger on that port, and the
+debugger attaches to it. What the build tool and Gauge print goes to the
+debugger's Console, where the session ends with Gauge's summary.
+`debugger: stop` (shift-F5) ends Gauge and its runner at once, and
+`debugger: continue` (F5) runs on to the next breakpoint.
+
+The debugger of the JVM is the
+[Kotlin debug adapter](https://github.com/fwcd/kotlin-debug-adapter)
+0.4.4 (MIT License), between Zed and the runner through the helper's
+`debug` command. The extension downloads it from GitHub (8.7 MB) into its
+folder the first time you debug. It runs on the Java of your login shell
+(`JAVA_HOME`, or `java` on `PATH`), as Gauge's runner does.
+
+Limits of debugging:
+
+- A debug session does not save edited files first, as a run does: save
+  before you debug, or the build and Gauge read what is on disk.
+- A breakpoint stops in the class or object named after its file: the
+  debug adapter finds the class from the file's path below `kotlin/` or
+  `java/` and its name, as `example.StepImplementation` for
+  `src/test/kotlin/example/StepImplementation.kt`. One in another class
+  or object of the file, such as an `object Shop` in `ShopSteps.kt`,
+  does not stop, nor does one in a file whose package differs from its
+  folders.
+- The run in parallel has none: a debugged run is one stream.
 
 ## Previewing a file
 
@@ -1390,6 +1442,7 @@ and a dark one for example, an entry of its own.
 
 - `extension.toml`, `languages/` and `src/` are the extension, compiled by
   Zed for `wasm32-wasip2`: `cargo build --release --target wasm32-wasip2`.
+- `src/lib.rs` has tests of its own: `cargo test`.
 - `helper/` is the helper: `cd helper && cargo test`. It reads Gauge
   files with tree-sitter-gauge, for folding ranges, at the revision
   `helper/Cargo.toml` names; keep it the one `extension.toml` names.

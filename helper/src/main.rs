@@ -15,6 +15,11 @@
 //! compiles the project with its build tool and runs `gauge run` with the
 //! classpath that gives.
 //!
+//! `gauge-kotlin-helper debug` is the debug adapter of the extension's
+//! debug tasks: it starts `gauge run` as `run` does, with Gauge's Java
+//! runner waiting for a debugger, and passes the Debug Adapter Protocol
+//! through to a JVM debug adapter that attaches to the runner.
+//!
 //! `gauge-kotlin-helper preview` is what the extension's preview task
 //! starts: it makes an HTML page of a specification or concept with
 //! `gauge docs spectacle` and opens it in the default browser.
@@ -27,6 +32,7 @@ mod completion;
 mod concept;
 mod convert;
 mod daemon;
+mod debug;
 mod extract;
 mod folding;
 mod gauge_home;
@@ -69,6 +75,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
        gauge-kotlin-helper runner
        gauge-kotlin-helper run [<argument>...]
+       gauge-kotlin-helper debug --adapter <command>
        gauge-kotlin-helper preview <file>
 
   lsp    in a Gauge project (a directory whose manifest.json names the
@@ -100,6 +107,18 @@ const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
          with that classpath in gauge_custom_classpath; Gauge is the
          `gauge` on PATH. When the build fails, Gauge is not started
 
+  debug  the debug adapter of a debug task, on standard input and output:
+         passes the Debug Adapter Protocol through between the editor and
+         the JVM debug adapter <command> (the Kotlin debug adapter). The
+         editor's launch, with the arguments, folder (cwd) and environment
+         (env) of a run, compiles the project as run does and runs
+         `gauge run <argument>...` with a free port in GAUGE_DEBUG_OPTS,
+         on which Gauge's Java runner waits for the debugger; when it
+         listens, the adapter attaches to it there. What the build tool and
+         Gauge print goes to the editor's debug console, and the session
+         ends when Gauge does. Stopping the session ends Gauge, its runner
+         and the adapter
+
   preview
          make an HTML page of the specification or concept <file> with
          `gauge docs spectacle` (Gauge's Spectacle plugin), in the Gauge
@@ -130,6 +149,7 @@ fn main() -> ExitCode {
         }
         ["runner"] => runner::run(),
         ["run", ..] => run::run(&args[1..]),
+        ["debug", "--adapter", adapter] => debug::debug(adapter),
         ["preview", file] => preview::preview(file),
         _ => {
             eprintln!("{USAGE}");

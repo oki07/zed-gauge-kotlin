@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": "string",
+      "enum": ["launch"],
+      "description": "Gauge is started by the session, and the debugger attaches to its Java runner."
+    },
+    "args": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "The arguments of `gauge run`: specifications, a scenario as file:line, a folder, or options such as --tags."
+    },
+    "cwd": {
+      "type": "string",
+      "description": "A folder in the Gauge project; Gauge runs in the project's folder."
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Environment variables for Gauge."
+    }
+  },
+  "required": ["request"]
+}

@@ -3,7 +3,8 @@
 //! build tool compiles the test sources first and gives their classpath,
 //! which Gauge's Java runner takes from `gauge_custom_classpath`; then
 //! `gauge run <arguments>` runs with them unchanged, in the folder of the
-//! project's manifest.json.
+//! project's manifest.json. A debug task prepares Gauge the same way
+//! ([`gauge`]) and says what happens in the debugger's console instead.
 
 use std::borrow::Cow;
 use std::io::{BufRead, BufReader};
@@ -17,6 +18,35 @@ use crate::router;
 /// Where Gauge's Java runner takes the classpath from.
 const CLASSPATH: &str = "gauge_custom_classpath";
 
+/// Where a run says what it does, and what its build tool prints.
+pub trait Report: Sync {
+    /// A line of what happens.
+    fn out(&self, line: &str);
+    /// A line of what went wrong.
+    fn err(&self, line: &str);
+    /// Whether the build tool's standard error is passed on as it is, to a
+    /// terminal; otherwise it is read and said line by line with
+    /// [`Report::err`].
+    fn terminal(&self) -> bool;
+}
+
+/// The terminal of a run task.
+struct Terminal;
+
+impl Report for Terminal {
+    fn out(&self, line: &str) {
+        println!("{line}");
+    }
+
+    fn err(&self, line: &str) {
+        eprintln!("{line}");
+    }
+
+    fn terminal(&self) -> bool {
+        true
+    }
+}
+
 /// Runs `gauge run <args>` in the Gauge project that holds the working
 /// directory, after its build tool, if it has one, has compiled it. Returns
 /// only when Gauge was not started.
@@ -28,62 +58,91 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let Some(project) = project_holding(&here) else {
-        return ExitCode::FAILURE;
+    let mut gauge = match gauge(args, &here, &Terminal) {
+        Ok((gauge, _)) => gauge,
+        Err(code) => return code,
+    };
+    let error = gauge.exec();
+    eprintln!("Gauge was not started: `gauge` could not be run ({error}).");
+    ExitCode::from(127)
+}
+
+/// `gauge run <args>` in the Gauge project that holds `here`, with the
+/// classpath its build tool gives after compiling it, and that project's
+/// folder; the command is said as the user would type it. When `here` is in
+/// no project or the build fails, says why and gives the code the run ends
+/// with.
+pub fn gauge(
+    args: &[String],
+    here: &Path,
+    report: &dyn Report,
+) -> Result<(Command, PathBuf), ExitCode> {
+    let Some(project) = project_of(here) else {
+        report.err(&not_in_a_project(here));
+        return Err(ExitCode::FAILURE);
     };
     let mut gauge = Command::new("gauge");
     gauge.arg("run").args(args).current_dir(project);
     if let Some(tool) = classpath::tool(project) {
-        match compile(&classpath::build(tool, project), project) {
-            Ok(entries) => {
-                let entries: Vec<Cow<str>> = entries.iter().map(|e| e.to_string_lossy()).collect();
-                gauge.env(CLASSPATH, entries.join(":"));
-            }
-            Err(code) => return code,
-        }
+        let entries = compile(&classpath::build(tool, project), project, report)?;
+        let entries: Vec<Cow<str>> = entries.iter().map(|e| e.to_string_lossy()).collect();
+        gauge.env(CLASSPATH, entries.join(":"));
     }
     let command: Vec<Cow<str>> = ["gauge", "run"]
         .into_iter()
         .chain(args.iter().map(String::as_str))
         .map(word)
         .collect();
-    println!("> {}", command.join(" "));
-    let error = gauge.exec();
-    eprintln!("Gauge was not started: `gauge` could not be run ({error}).");
-    ExitCode::from(127)
+    report.out(&format!("> {}", command.join(" ")));
+    Ok((gauge, project.to_path_buf()))
 }
 
 /// The folder of the Gauge project that holds `path`, or `None` when no
 /// folder from it up is one, after saying so.
 pub fn project_holding(path: &Path) -> Option<&Path> {
-    let project = path.ancestors().find(|folder| router::is_project(folder));
+    let project = project_of(path);
     if project.is_none() {
-        eprintln!(
-            "Gauge was not started: {} is in no Gauge project (no folder from it up holds a \
-             manifest.json that names the project's language).",
-            path.display()
-        );
+        eprintln!("{}", not_in_a_project(path));
     }
     project
+}
+
+/// The folder of the Gauge project that holds `path`.
+fn project_of(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|folder| router::is_project(folder))
+}
+
+/// What the user is told when `path` is in no Gauge project.
+fn not_in_a_project(path: &Path) -> String {
+    format!(
+        "Gauge was not started: {} is in no Gauge project (no folder from it up holds a \
+         manifest.json that names the project's language).",
+        path.display()
+    )
 }
 
 /// Runs `build` in `project`, with what it prints passed on but its
 /// classpath, and gives the classpath's entries. When it fails or prints no
 /// classpath, says so and gives the code the run ends with.
 ///
-/// The build tool stays in the terminal's process group, so that stopping
-/// the task stops it too.
-fn compile(build: &Attempt, project: &Path) -> Result<Vec<PathBuf>, ExitCode> {
+/// The build tool stays in the process group of the run, so that stopping
+/// the task (or the debug session) stops it too.
+fn compile(build: &Attempt, project: &Path, report: &dyn Report) -> Result<Vec<PathBuf>, ExitCode> {
     let command = build.command();
     let stopped = |why: String| {
-        eprintln!("Gauge was not started: `{command}` {why}.");
+        report.err(&format!("Gauge was not started: `{command}` {why}."));
     };
-    println!("> {command}");
+    report.out(&format!("> {command}"));
     let mut child = match Command::new(&build.program)
         .args(build.args)
         .current_dir(project)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
+        .stderr(if report.terminal() {
+            Stdio::inherit()
+        } else {
+            Stdio::piped()
+        })
         .spawn()
     {
         Ok(child) => child,
@@ -95,19 +154,21 @@ fn compile(build: &Attempt, project: &Path) -> Result<Vec<PathBuf>, ExitCode> {
     // Maven prints its errors and the classpath on standard output, Gradle
     // its errors on standard error, which goes to the terminal as it is.
     let mut classpath = String::new();
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).split(b'\n') {
-            let Ok(line) = line else { break };
-            let line = String::from_utf8_lossy(&line);
-            let line = line.trim_end_matches('\r');
-            if classpath::entries(line).is_empty() {
-                println!("{}", classpath::tidy(line));
-            } else {
-                classpath.push_str(line);
-                classpath.push('\n');
-            }
+    std::thread::scope(|scope| {
+        if let Some(stderr) = child.stderr.take() {
+            scope.spawn(|| each_line(stderr, |line| report.err(line)));
         }
-    }
+        if let Some(stdout) = child.stdout.take() {
+            each_line(stdout, |line| {
+                if classpath::entries(line).is_empty() {
+                    report.out(classpath::tidy(line));
+                } else {
+                    classpath.push_str(line);
+                    classpath.push('\n');
+                }
+            });
+        }
+    });
     let status = match child.wait() {
         Ok(status) => status,
         Err(error) => {
@@ -133,6 +194,16 @@ fn compile(build: &Attempt, project: &Path) -> Result<Vec<PathBuf>, ExitCode> {
         return Err(ExitCode::FAILURE);
     }
     Ok(entries)
+}
+
+/// Calls `each` with every line `input` gives, without its line ending,
+/// until it ends.
+pub fn each_line(input: impl std::io::Read, mut each: impl FnMut(&str)) {
+    for line in BufReader::new(input).split(b'\n') {
+        let Ok(line) = line else { break };
+        let line = String::from_utf8_lossy(&line);
+        each(line.trim_end_matches('\r'));
+    }
 }
 
 /// `word` as a shell reads it back: quoted when it holds anything but

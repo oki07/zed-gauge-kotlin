@@ -2,6 +2,8 @@ name = "Gauge Specification"
 grammar = "gauge"
 path_suffixes = ["spec"]
 line_comments = ["// "]
+# The extension's debug adapter, which debugs the run tasks.
+debuggers = ["Gauge"]
 # Enter after a step starts the next one with "* ", and Enter on a step
 # that is only "* " ends the list, as in Zed's Markdown.
 unordered_list = ["* "]

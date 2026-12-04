@@ -15,6 +15,12 @@ name = "Gauge"
 # read.
 languages = ["Gauge Specification", "Gauge Concept", "Kotlin"]
 
+# Debugs the run tasks: the specification language names the adapter as
+# its debugger, and the locator turns each run task into a debug task.
+[debug_adapters.Gauge]
+
+[debug_locators.gauge-kotlin]
+
 [grammars.gauge]
 repository = "https://github.com/oki07/tree-sitter-gauge"
 rev = "aab6f03e70804dcbd4c38002b96fa5212485968c"

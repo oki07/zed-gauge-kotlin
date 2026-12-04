@@ -1,8 +1,16 @@
 //! The Gauge for Kotlin extension: starts the helper as the language server
 //! of Gauge specification and concept files, with the Gauge executable and
-//! the Gauge home the user's settings name, if any.
+//! the Gauge home the user's settings name, if any; and debugs the run tasks
+//! through the helper, with the Kotlin debug adapter as the JVM debugger.
 
-use zed_extension_api::{self as zed, LanguageServerId, Result, Worktree, settings::LspSettings};
+use std::fs;
+
+use zed_extension_api::{
+    self as zed, DebugAdapterBinary, DebugConfig, DebugScenario, DebugTaskDefinition,
+    LanguageServerId, Result, StartDebuggingRequestArguments,
+    StartDebuggingRequestArgumentsRequest, TaskTemplate, Worktree, serde_json,
+    settings::LspSettings,
+};
 
 const HELPER: &str = "gauge-kotlin-helper";
 const INSTALL: &str = "cargo install --locked --config net.git-fetch-with-cli=true \
@@ -11,6 +19,14 @@ const INSTALL: &str = "cargo install --locked --config net.git-fetch-with-cli=tr
 /// Where the helper finds the shell's GAUGE_HOME (empty for none) when
 /// GAUGE_HOME is the one the settings name.
 const SHELL_GAUGE_HOME: &str = "GAUGE_KOTLIN_SHELL_GAUGE_HOME";
+
+/// The debug adapter of Gauge's runs, which the specification language
+/// names as its debugger.
+const ADAPTER: &str = "Gauge";
+
+/// The release of the Kotlin debug adapter (github.com/fwcd/kotlin-debug-adapter)
+/// that debugs the runner's JVM.
+const KOTLIN_DEBUG_ADAPTER: &str = "0.4.4";
 
 struct GaugeKotlin;
 
@@ -60,6 +76,205 @@ impl zed::Extension for GaugeKotlin {
         }
         Ok(zed::Command { command, args, env })
     }
+
+    /// A run task of the specification (`gauge-kotlin-helper run ...`) as a
+    /// debug task with its arguments, folder and environment. The task that
+    /// runs in parallel has none: a run is debugged in one stream.
+    fn dap_locator_create_scenario(
+        &mut self,
+        _locator_name: String,
+        build_task: TaskTemplate,
+        resolved_label: String,
+        _debug_adapter_name: String,
+    ) -> Option<DebugScenario> {
+        let args = run_arguments(&build_task)?;
+        let env: serde_json::Map<String, serde_json::Value> = build_task
+            .env
+            .into_iter()
+            .map(|(name, value)| (name, value.into()))
+            .collect();
+        let config = serde_json::json!({
+            "request": "launch",
+            "args": args,
+            "cwd": build_task.cwd,
+            "env": env,
+        });
+        Some(DebugScenario {
+            label: resolved_label,
+            adapter: ADAPTER.to_string(),
+            build: None,
+            config: config.to_string(),
+            tcp_connection: None,
+        })
+    }
+
+    fn dap_request_kind(
+        &mut self,
+        _adapter_name: String,
+        _config: serde_json::Value,
+    ) -> Result<StartDebuggingRequestArgumentsRequest> {
+        Ok(StartDebuggingRequestArgumentsRequest::Launch)
+    }
+
+    fn dap_config_to_scenario(&mut self, _config: DebugConfig) -> Result<DebugScenario> {
+        Err(
+            "Gauge debugs a run task: open a specification and choose one of its tasks \
+             under Debug."
+                .to_string(),
+        )
+    }
+
+    /// The helper, which starts Gauge and passes the session through to the
+    /// Kotlin debug adapter, downloaded into the extension's folder the
+    /// first time.
+    fn get_dap_binary(
+        &mut self,
+        _adapter_name: String,
+        config: DebugTaskDefinition,
+        _user_provided_debug_adapter_path: Option<String>,
+        worktree: &Worktree,
+    ) -> Result<DebugAdapterBinary> {
+        let helper = worktree
+            .which(HELPER)
+            .ok_or_else(|| format!("{HELPER} was not found on PATH. Install it with: {INSTALL}"))?;
+        let adapter = kotlin_debug_adapter()?;
+        let cwd = serde_json::from_str::<serde_json::Value>(&config.config)
+            .map_err(|error| error.to_string())?
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        Ok(DebugAdapterBinary {
+            command: Some(helper),
+            arguments: vec!["debug".to_string(), "--adapter".to_string(), adapter],
+            envs: worktree.shell_env(),
+            cwd,
+            connection: None,
+            request_args: StartDebuggingRequestArguments {
+                configuration: config.config,
+                request: StartDebuggingRequestArgumentsRequest::Launch,
+            },
+        })
+    }
+}
+
+/// The arguments `gauge run` gets from a run task, or `None` for any other
+/// task and for the one that runs in parallel.
+fn run_arguments(task: &TaskTemplate) -> Option<Vec<String>> {
+    let mut words = words(&task.command)?;
+    words.extend(task.args.iter().cloned());
+    match words.as_slice() {
+        [helper, run, args @ ..]
+            if helper == HELPER
+                && run == "run"
+                && !args.iter().any(|arg| arg == "--parallel" || arg == "-p") =>
+        {
+            Some(args.to_vec())
+        }
+        _ => None,
+    }
+}
+
+/// The words of a command line as a shell splits it, with its quotes
+/// removed and the variables in it left as they are, for Zed to fill in;
+/// `None` when a quote is not closed.
+fn words(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\n' => words.extend(word.take()),
+            '\'' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => word.push(c),
+                    }
+                }
+            }
+            '"' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => match chars.next()? {
+                            c @ ('"' | '\\' | '$' | '`') => word.push(c),
+                            c => word.extend(['\\', c]),
+                        },
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_default().push(chars.next()?),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    Some(words)
+}
+
+/// The launcher of the Kotlin debug adapter, downloaded and unpacked into
+/// the extension's folder when it is not there yet.
+fn kotlin_debug_adapter() -> Result<String> {
+    let folder = format!("kotlin-debug-adapter-{KOTLIN_DEBUG_ADAPTER}");
+    let launcher = format!("{folder}/adapter/bin/kotlin-debug-adapter");
+    if !fs::metadata(&launcher).is_ok_and(|file| file.is_file()) {
+        let url = format!(
+            "https://github.com/fwcd/kotlin-debug-adapter/releases/download/\
+             {KOTLIN_DEBUG_ADAPTER}/adapter.zip"
+        );
+        zed::download_file(&url, &folder, zed::DownloadedFileType::Zip).map_err(|error| {
+            format!("The Kotlin debug adapter could not be downloaded: {error}")
+        })?;
+        zed::make_file_executable(&launcher)?;
+    }
+    let here = std::env::current_dir().map_err(|error| error.to_string())?;
+    Ok(here.join(launcher).to_string_lossy().into_owned())
 }
 
 zed::register_extension!(GaugeKotlin);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(command: &str) -> TaskTemplate {
+        TaskTemplate {
+            label: String::new(),
+            command: command.to_string(),
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn a_run_task_gives_gauge_its_arguments_with_the_quotes_removed() {
+        let args = |command: &str| run_arguments(&task(command));
+        assert_eq!(
+            args(r#"gauge-kotlin-helper run "$ZED_FILE:$ZED_ROW""#),
+            Some(vec!["$ZED_FILE:$ZED_ROW".to_string()])
+        );
+        assert_eq!(args("gauge-kotlin-helper run"), Some(vec![]));
+        assert_eq!(
+            args(r#"gauge-kotlin-helper run --tags 'a & b' "x \"y\"" c\ d"#),
+            Some(vec![
+                "--tags".to_string(),
+                "a & b".to_string(),
+                r#"x "y""#.to_string(),
+                "c d".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn other_tasks_and_the_parallel_run_are_not_debugged() {
+        let args = |command: &str| run_arguments(&task(command));
+        assert_eq!(args("gauge-kotlin-helper run --parallel"), None);
+        assert_eq!(args("gauge-kotlin-helper run -p specs"), None);
+        assert_eq!(args(r#"gauge-kotlin-helper preview "$ZED_FILE""#), None);
+        assert_eq!(args("gauge install spectacle --dir /"), None);
+        assert_eq!(args(r#"gauge-kotlin-helper run "unclosed"#), None);
+    }
+}
