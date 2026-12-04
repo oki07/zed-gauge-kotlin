@@ -1516,12 +1516,12 @@ Done differently:
 - Turning a parameter into a value: a code action with the caret in the
   parameter, which leaves the new text unselected.
 - Creating a step implementation: quick fixes, one for each Kotlin step
-  file and one for a new file.
+  file (at most ten) and one for a new file.
 - Renaming a step: Zed's rename on the step, in place of a dialog.
 - Extracting a concept: a code action on steps selected in a
   specification; not in a concept file, where Gauge's extractor fails.
-- Debugging: a debug entry for each run task, which attaches Zed's
-  debugger to the JVM.
+- Debugging: a debug entry for each run task but the parallel run and
+  reruns, which attaches Zed's debugger to the JVM.
 - `manifest.json`: Gauge's schema is given to Zed's JSON language server
   for Gauge projects, and a problem shows as a warning.
 
