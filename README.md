@@ -348,8 +348,9 @@ are the column headers of the data table under the specification heading
 and the names the file's steps already have in angle brackets; in a
 concept file, the names in angle brackets of the file's concept headings
 and steps. Typing `<` gives `<>` with the caret inside and opens the list,
-and what you type after it, spaces and symbols included, narrows it as it
-narrows values. Taking a name, with Enter or Tab, puts it between the
+and what you type after it, spaces and symbols included, narrows it to
+the names that have its characters in the same order, whatever their
+case. Taking a name, with Enter or Tab, puts it between the
 brackets, with the caret after the closing one. Inside a name already
 there, open the list with `editor: show completions`; it is narrowed by
 the part of the name before the caret, and the name taken replaces the
@@ -1360,7 +1361,8 @@ an event or a message with its direction: `zed -> gauge` or
 starts the daemon again; for a completion in a step, which it narrows to
 the steps that hold what you typed ([above](#completing-a-step)), and
 for an error answer to a completion, which it gives Zed as an empty list;
-for a list of a parameter's values or names that holds an empty one,
+for a list of a parameter's values, which it narrows to the values that
+begin with what you typed, and a list of names that holds an empty one,
 which it leaves out ([above](#completing-a-value));
 for a list of tags asked for right after the colon, where Zed would
 filter the tags by `Tags:` and show none, so the helper makes each tag
