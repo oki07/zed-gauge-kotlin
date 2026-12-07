@@ -5,10 +5,10 @@ commit of Gauge for Kotlin it was built from. It holds the built
 extension; its helper, `gauge-kotlin-helper`, for macOS (Apple silicon
 and Intel) and for Linux (x86_64 and aarch64, statically linked);
 `install.sh`; this file; and `README.md`, the extension's manual.
-Installing it needs neither Rust nor access to the repositories: follow
-this file in place of the manual's Install section, which builds both
-from source. You still need Zed, Gauge and your project's JDK and build
-tool, as that section says.
+Installing it needs neither Rust nor git: follow this file in place of
+the manual's Install section, which builds both from source. You still
+need Zed, Gauge and your project's JDK and build tool, as that section
+says.
 
 1. Unzip it, and in a terminal run its install script:
 
@@ -31,7 +31,9 @@ tool, as that section says.
    When that is not the one it installed, the script says what to change:
    the line that puts `~/.local/bin` on the `PATH`, for your shell's
    startup file, or the other `gauge-kotlin-helper` that comes first,
-   such as one installed with Cargo in `~/.cargo/bin`.
+   such as one installed with Cargo in `~/.cargo/bin`. When Zed says that
+   `gauge-kotlin-helper` was not found on PATH, this is what to change; its
+   message names the install from source, which this package replaces.
 
 3. If Zed is open, quit it and open it again.
 

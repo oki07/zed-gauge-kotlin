@@ -20,7 +20,7 @@ stopped until you run `editor: restart language server`.
 
 ## Install
 
-Gauge for Kotlin runs on macOS and Linux.
+Gauge for Kotlin runs on macOS and Linux, not on Windows.
 
 You need Zed; Gauge 0.9.0 or later, and the JDK and build tool (Maven or Gradle) your
 Gauge project uses, installed where
