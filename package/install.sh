@@ -93,26 +93,24 @@ echo "Installed $version in $bin"
 found=$(cd "$HOME" && "${SHELL:-/bin/sh}" -l -i -c \
   'printf "\ngauge-kotlin-helper:%s\n" "$(command -v gauge-kotlin-helper)"' \
   </dev/null 2>/dev/null | sed -n 's/^gauge-kotlin-helper://p' | tail -n 1) || true
-case $found in
-  "$bin/gauge-kotlin-helper") ;;
-  "")
-    echo
-    echo "Zed looks for the helper on the PATH of your login shell, which lacks $bin."
-    line='export PATH="$HOME/.local/bin:$PATH"'
-    case ${SHELL:-} in
-      */zsh) echo "Add this line to ~/.zshrc:" ;;
-      */bash) if [ -f "$HOME/.bash_profile" ]; then echo "Add this line to ~/.bash_profile:"
-              else echo "Add this line to ~/.profile:"; fi ;;
-      */fish) echo "Run this once in fish:"; line="fish_add_path ~/.local/bin" ;;
-      *) echo "Add this line to your login shell's startup file:" ;;
-    esac
-    echo "  $line"
-    ;;
-  *)
-    echo
-    echo "Zed would start $found instead: it comes first on the PATH of your"
-    echo "login shell. Remove it, or put $bin before its folder on the PATH."
-    ;;
-esac
+if [ -z "$found" ]; then
+  echo
+  echo "Zed looks for the helper on the PATH of your login shell, which lacks $bin."
+  line='export PATH="$HOME/.local/bin:$PATH"'
+  case ${SHELL:-} in
+    */zsh) echo "Add this line to ~/.zshrc:" ;;
+    */bash) if [ -f "$HOME/.bash_profile" ]; then echo "Add this line to ~/.bash_profile:"
+            else echo "Add this line to ~/.profile:"; fi ;;
+    */fish) echo "Run this once in fish:"; line="fish_add_path ~/.local/bin" ;;
+    *) echo "Add this line to your login shell's startup file:" ;;
+  esac
+  echo "  $line"
+# The same file, also when the PATH reaches it another way (a link, a
+# trailing slash).
+elif ! [ "$found" -ef "$bin/gauge-kotlin-helper" ]; then
+  echo
+  echo "Zed would start $found instead: it comes first on the PATH of your"
+  echo "login shell. Remove it, or put $bin before its folder on the PATH."
+fi
 echo
 echo "If Zed is open, quit it and open it again."
