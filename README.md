@@ -20,6 +20,8 @@ stopped until you run `editor: restart language server`.
 
 ## Install
 
+Gauge for Kotlin runs on macOS and Linux.
+
 You need Zed; Gauge 0.9.0 or later, and the JDK and build tool (Maven or Gradle) your
 Gauge project uses, installed where
 [Gauge can find them](#where-gauges-tools-are-found). To preview a file
@@ -27,101 +29,70 @@ as HTML, Gauge's Spectacle plugin too ([below](#previewing-a-file)). To
 debug, nothing more: the extension downloads the debugger the first time
 ([below](#debugging)).
 
-Install the extension and its helper, `gauge-kotlin-helper`, from a
-prebuilt package or from source, as below. Then open a Gauge project. Zed
-asks whether to trust it ("Unrecognized Project"); choose "Trust and
-Continue". Zed starts language servers, Gauge's included, only in trusted
-projects.
-
-No settings are needed when `gauge` is on the `PATH`
-([below](#where-gauges-tools-are-found)).
-
-### From a prebuilt package
-
-A prebuilt package is a zip, `gauge-kotlin-<commit>.zip`, named after the
-commit of this repository it was built from. It holds the built extension;
-the helper for macOS (Apple silicon and Intel) and for Linux (x86_64 and
-aarch64, statically linked); this README; and `install.sh`
-(`package/install.sh` here). Installing it needs neither Rust nor access
-to the repositories.
-
-1. Unzip it, and in a terminal run its install script:
-
-   ```sh
-   sh gauge-kotlin-<commit>/install.sh
-   ```
-
-   The script puts the extension where Zed keeps the extensions it
-   installs, in place of an earlier install:
-   `~/Library/Application Support/Zed/extensions/installed/gauge-kotlin`
-   on macOS, `~/.local/share/zed/extensions/installed/gauge-kotlin` on
-   Linux (under `$XDG_DATA_HOME/zed` when `XDG_DATA_HOME` is set). It puts
-   the helper for your system in `~/.local/bin`, in place of one there
-   before. On macOS it removes from both the quarantine that a download
-   gives them.
-
-2. Zed finds the helper on the `PATH` your login shell sets for the
-   project directory, also when Zed is started from the Dock. The script
-   asks your login shell which `gauge-kotlin-helper` it finds. When that is
-   not the one it installed, the script says what to change: the line that
-   puts `~/.local/bin` on the `PATH`, for your shell's startup file, or the
-   other `gauge-kotlin-helper` that comes first, such as one installed from
-   source in `~/.cargo/bin`.
-
-3. If Zed is open, quit it and open it again.
-
-To update, install the newer package the same way. To install the
-extension for a Zed started with `zed --user-data-dir <folder>`, give the
-script the same option: `sh install.sh --user-data-dir <folder>`; the
-helper still goes in `~/.local/bin`.
-
-To remove it, delete the extension's folder, the folder of what it
-downloaded (the debugger), and the helper. On macOS:
-
-```sh
-rm -rf ~/Library/Application\ Support/Zed/extensions/installed/gauge-kotlin \
-       ~/Library/Application\ Support/Zed/extensions/work/gauge-kotlin \
-       ~/.local/bin/gauge-kotlin-helper
-```
-
-On Linux (with `$XDG_DATA_HOME/zed` in place of `~/.local/share/zed`
-when `XDG_DATA_HOME` is set):
-
-```sh
-rm -rf ~/.local/share/zed/extensions/installed/gauge-kotlin \
-       ~/.local/share/zed/extensions/work/gauge-kotlin \
-       ~/.local/bin/gauge-kotlin-helper
-```
-
-### From source
-
-You need Rust installed with rustup, and git access to the two
-repositories this extension is built from: this one and
-[tree-sitter-gauge](https://github.com/oki07/tree-sitter-gauge). Both are
-private, so git must be able to fetch them with your credentials (for
-example after `gh auth setup-git`).
+You also need Rust, installed with [rustup](https://rustup.rs/): Cargo
+builds the extension's helper, `gauge-kotlin-helper`, and Zed compiles
+the extension itself for Rust's `wasm32-wasip2` target, which it adds
+with rustup when it is missing. With Rust installed another way, such as
+with Homebrew or Nix, make that target available yourself, as
+[Zed's guide](https://zed.dev/docs/extensions/developing-extensions#developing-an-extension-locally)
+says.
 
 1. Install the helper:
 
    ```sh
-   cargo install --locked --config net.git-fetch-with-cli=true \
-       --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper
+   cargo install --locked --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper
    ```
 
-   `net.git-fetch-with-cli` makes Cargo fetch with git itself, and so with
-   your git credentials; without it Cargo cannot fetch a private
-   repository. Run the same command again to update the helper.
-
    Cargo puts it in `~/.cargo/bin`. Zed finds it on the `PATH` your login
-   shell sets for the project directory, also when Zed is started from the
-   Dock, so `~/.cargo/bin` must be on that `PATH` (rustup's installer adds
-   it). The helper finds `gauge` the same way, and Gauge finds Java and
-   your build tool in the same environment.
+   shell sets for the project directory, also when Zed is not started
+   from a terminal, so `~/.cargo/bin` must be on that `PATH` (rustup's
+   installer adds it). The helper finds `gauge` the same way, and Gauge
+   finds Java and your build tool in the same environment.
 
-2. Clone this repository, then in Zed run `zed: install dev extension` and
-   choose the clone. Zed compiles the extension and fetches the grammars,
-   one for specifications and one for concepts, from tree-sitter-gauge at
-   the revision named in `extension.toml`, with your git credentials.
+2. Clone this repository into a folder where it can stay, as Zed loads
+   the extension from the clone:
+
+   ```sh
+   git clone https://github.com/oki07/zed-gauge-kotlin.git
+   ```
+
+3. In Zed, run `zed: install dev extension` from the command palette and
+   choose the clone's folder. Zed compiles the extension and fetches its
+   grammars, one for specifications and one for concepts, from
+   [tree-sitter-gauge](https://github.com/oki07/tree-sitter-gauge) at the
+   revision named in `extension.toml`.
+
+Then open a Gauge project. Zed asks whether to trust it ("Unrecognized
+Project"); choose "Trust and Continue". Zed starts language servers,
+Gauge's included, only in trusted projects. No settings are needed when
+`gauge` is on the `PATH` ([below](#where-gauges-tools-are-found)). If
+Zed says that `gauge-kotlin-helper` was not found, install it as in
+step 1, then quit Zed and open it again.
+
+To update, pull the clone and install the helper again with the same
+command:
+
+```sh
+cd zed-gauge-kotlin
+git pull
+cargo install --locked --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper
+```
+
+Cargo replaces the helper when this repository has a newer commit, also
+when the version is the same; when it has none, Cargo says the helper is
+already installed and leaves it. Then run `zed: rebuild dev extension` in
+Zed, and quit Zed and open it again, so that the new helper is the one
+that runs.
+
+Zed does not look in its extension registry for updates of a dev
+extension, so its `auto_update_extensions` setting is not needed: should
+an extension with this one's id, `gauge-kotlin`, ever appear there, it
+would not replace this one.
+
+To remove it, choose Uninstall on its card in Zed's Extensions page
+(`zed: extensions`), which removes the extension and what it downloaded
+(the debugger) but not the clone. Then remove the helper with `cargo
+uninstall gauge-kotlin-helper`, and delete the clone.
 
 ## Which folders are Gauge projects
 
@@ -1225,7 +1196,7 @@ environment Zed gives a task, as a run does
 
 When Zed opens a project, it starts your login shell in the project
 directory, as an interactive shell, and reads its environment, also when
-Zed is started from the Dock; a project opened with the `zed` command
+Zed is not started from a terminal; a project opened with the `zed` command
 uses that terminal's environment instead. The extension starts the helper
 with this environment, and the helper starts `gauge daemon --lsp` with it,
 so Gauge finds its tools there:
@@ -1657,19 +1628,18 @@ Not carried over:
 - `extension.toml`, `languages/` and `src/` are the extension, compiled by
   Zed for `wasm32-wasip2`: `cargo build --release --target wasm32-wasip2`.
 - `src/lib.rs` has tests of its own: `cargo test`.
-- `package/install.sh` is the install script of a prebuilt package
-  ([above](#from-a-prebuilt-package)); its first lines say what the
-  package holds.
+- `package/` holds what a prebuilt package (a zip of the built extension
+  and the helper for each system) adds: `install.sh`, whose first lines
+  say what the package holds, and `INSTALL.md`, the package's install
+  instructions.
 - `src/manifest-schema.json` is `gauge/resources/schemas/gauge-1.0.json`
   of [intellij-plugins](https://github.com/JetBrains/intellij-plugins)
   (Apache License 2.0), unchanged.
 - `helper/` is the helper: `cd helper && cargo test`. It reads Gauge
   files with tree-sitter-gauge, for folding ranges, at the revision
   `helper/Cargo.toml` names; keep it the one `extension.toml` names.
-  Cargo fetches it with git itself (`.cargo/config.toml`), and so with
-  your git credentials. Gauge's protocol
-  between its daemon and a language runner is generated at build time
-  from `helper/proto/`, copied from
+  Gauge's protocol between its daemon and a language runner is generated
+  at build time from `helper/proto/`, copied from
   [gauge-proto](https://github.com/getgauge/gauge-proto) (Apache License
   2.0, `helper/proto/LICENSE`), by a protobuf compiler written in Rust:
   no `protoc` is needed.

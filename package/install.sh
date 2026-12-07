@@ -3,7 +3,8 @@
 # The package is the folder that holds this script:
 #
 #   install.sh
-#   README.md
+#   INSTALL.md      how to install the package (package/INSTALL.md)
+#   README.md       the extension's manual
 #   extension/      the extension as Zed's extension builder makes it:
 #                   extension.toml, extension.wasm, grammars/*.wasm, ...
 #   helper/macos/gauge-kotlin-helper           macOS, Apple silicon and Intel

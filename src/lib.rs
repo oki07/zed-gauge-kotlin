@@ -15,12 +15,11 @@ use zed_extension_api::{
 };
 
 const HELPER: &str = "gauge-kotlin-helper";
-/// What Zed shows when the helper is not on PATH: how to install it from
-/// source, and from a prebuilt package.
+/// What Zed shows when the helper is not on PATH: how to install it, as the
+/// README's Install says.
 const MISSING: &str = "gauge-kotlin-helper was not found on PATH. Install it with: \
-                       cargo install --locked --config net.git-fetch-with-cli=true \
-                       --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper; \
-                       or, from a prebuilt package, with its install.sh";
+                       cargo install --locked --git https://github.com/oki07/zed-gauge-kotlin \
+                       gauge-kotlin-helper; then quit Zed and open it again";
 
 /// Where the helper finds the shell's GAUGE_HOME (empty for none) when
 /// GAUGE_HOME is the one the settings name.

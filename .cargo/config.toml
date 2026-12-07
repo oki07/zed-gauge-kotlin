@@ -1,4 +1,0 @@
-# tree-sitter-gauge, which the helper builds on, is a private repository:
-# Cargo fetches it with git itself, and so with your git credentials.
-[net]
-git-fetch-with-cli = true
