@@ -23,9 +23,9 @@ languages = ["Gauge Specification", "Gauge Concept", "Kotlin"]
 
 [grammars.gauge]
 repository = "https://github.com/oki07/tree-sitter-gauge"
-rev = "aab6f03e70804dcbd4c38002b96fa5212485968c"
+rev = "b4cb66e0a17e9e6072829ac4faf9b666f5184b0a"
 
 [grammars.gauge_concept]
 repository = "https://github.com/oki07/tree-sitter-gauge"
-rev = "aab6f03e70804dcbd4c38002b96fa5212485968c"
+rev = "b4cb66e0a17e9e6072829ac4faf9b666f5184b0a"
 path = "concept"

@@ -1659,3 +1659,12 @@ Not carried over:
   [gauge-proto](https://github.com/getgauge/gauge-proto) (Apache License
   2.0, `helper/proto/LICENSE`), by a protobuf compiler written in Rust:
   no `protoc` is needed.
+
+## License
+
+MIT; see [LICENSE](LICENSE). Two parts are others' work under the Apache
+License 2.0: `helper/proto/` is Gauge's, from
+[gauge-proto](https://github.com/getgauge/gauge-proto), with its own
+[LICENSE](helper/proto/LICENSE), and `src/manifest-schema.json` is
+JetBrains' schema from
+[intellij-plugins](https://github.com/JetBrains/intellij-plugins).
