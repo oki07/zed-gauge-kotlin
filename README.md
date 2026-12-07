@@ -37,8 +37,9 @@ compiler; on Linux, install git and gcc, such as Debian's and Ubuntu's
 `git` and `build-essential` packages. Install Rust with
 [rustup](https://rustup.rs/): Cargo builds the extension's helper,
 `gauge-kotlin-helper`, and Zed compiles the extension itself for Rust's
-`wasm32-wasip2` target, which it adds with rustup when it is missing. With Rust installed another way, such as
-with Homebrew or Nix, make that target available yourself, as
+`wasm32-wasip2` target, which it adds with rustup when it is missing.
+With Rust installed another way, such as with Homebrew or Nix, make that
+target available yourself, as
 [Zed's guide](https://zed.dev/docs/extensions/developing-extensions#developing-an-extension-locally)
 says.
 
