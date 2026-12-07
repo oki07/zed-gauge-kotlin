@@ -31,9 +31,12 @@ says.
    When that is not the one it installed, the script says what to change:
    the line that puts `~/.local/bin` on the `PATH`, for your shell's
    startup file, or the other `gauge-kotlin-helper` that comes first,
-   such as one installed with Cargo in `~/.cargo/bin`. When Zed says that
-   `gauge-kotlin-helper` was not found on PATH, this is what to change; its
-   message names the install from source, which this package replaces.
+   such as one installed with Cargo in `~/.cargo/bin`. When the status
+   bar shows "Failed to run gauge. Click to show error." and the error
+   under `gauge` in the language server menu (`lsp tool: toggle menu`)
+   says that `gauge-kotlin-helper` was not found on PATH, this is what to
+   change; that error names the install from source, which this package
+   replaces.
 
 3. If Zed is open, quit it and open it again.
 

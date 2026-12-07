@@ -27,12 +27,17 @@ Gauge project uses, installed where
 [Gauge can find them](#where-gauges-tools-are-found). To preview a file
 as HTML, Gauge's Spectacle plugin too ([below](#previewing-a-file)). To
 debug, nothing more: the extension downloads the debugger the first time
-([below](#debugging)).
+([below](#debugging)). Install Zed's Kotlin extension too (Zed offers it
+the first time a `.kt` file opens): it colours the Kotlin step files, and
+without it Zed does not pass them to this extension.
 
-You also need Rust, installed with [rustup](https://rustup.rs/): Cargo
-builds the extension's helper, `gauge-kotlin-helper`, and Zed compiles
-the extension itself for Rust's `wasm32-wasip2` target, which it adds
-with rustup when it is missing. With Rust installed another way, such as
+To build, you need git, a C compiler and Rust. On a Mac, the Xcode
+Command Line Tools (`xcode-select --install`) bring git and the
+compiler; on Linux, install git and gcc, such as Debian's and Ubuntu's
+`git` and `build-essential` packages. Install Rust with
+[rustup](https://rustup.rs/): Cargo builds the extension's helper,
+`gauge-kotlin-helper`, and Zed compiles the extension itself for Rust's
+`wasm32-wasip2` target, which it adds with rustup when it is missing. With Rust installed another way, such as
 with Homebrew or Nix, make that target available yourself, as
 [Zed's guide](https://zed.dev/docs/extensions/developing-extensions#developing-an-extension-locally)
 says.
@@ -65,9 +70,15 @@ says.
 Then open a Gauge project. Zed asks whether to trust it ("Unrecognized
 Project"); choose "Trust and Continue". Zed starts language servers,
 Gauge's included, only in trusted projects. No settings are needed when
-`gauge` is on the `PATH` ([below](#where-gauges-tools-are-found)). If
-Zed says that `gauge-kotlin-helper` was not found, install it as in
-step 1, then quit Zed and open it again.
+`gauge` is on the `PATH` ([below](#where-gauges-tools-are-found)).
+
+When Zed does not find the helper on that `PATH`, the status bar shows
+"Failed to run gauge. Click to show error."; under `gauge` in the
+language server menu (`lsp tool: toggle menu`), the error says that
+`gauge-kotlin-helper` was not found on PATH; and a Gauge task from the
+task list stops with the shell's "command not found" for
+`gauge-kotlin-helper`. Install the helper as in step 1, then quit Zed and
+open it again.
 
 To update, pull the clone and install the helper again with the same
 command:
@@ -80,9 +91,13 @@ cargo install --locked --git https://github.com/oki07/zed-gauge-kotlin gauge-kot
 
 Cargo replaces the helper when this repository has a newer commit, also
 when the version is the same; when it has none, Cargo says the helper is
-already installed and leaves it. Then run `zed: rebuild dev extension` in
-Zed, and quit Zed and open it again, so that the new helper is the one
-that runs.
+already installed and leaves it. Every build is version 0.1.0;
+`cargo install --list` shows the commit the helper was built from.
+
+Then run `zed: rebuild dev extension` in Zed, and quit Zed and open it
+again. After the rebuild, Zed does not start the helper again, not even
+for a specification you open next, so nothing of Gauge's, such as the
+mark on a step with no implementation, shows until Zed starts again.
 
 Zed does not look in its extension registry for updates of a dev
 extension, so its `auto_update_extensions` setting is not needed: should
@@ -126,8 +141,7 @@ such as a repository that keeps its Gauge tests in a folder of their own:
 
 This extension covers specifications and concepts, and reads the Kotlin
 files that implement the steps. Zed colours and checks those files with
-its own Kotlin extension, which this one needs; Zed offers to install it
-the first time a `.kt` file opens.
+its own Kotlin extension ([Install](#install)).
 
 ## Kotlin step implementations
 
