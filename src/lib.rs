@@ -15,8 +15,12 @@ use zed_extension_api::{
 };
 
 const HELPER: &str = "gauge-kotlin-helper";
-const INSTALL: &str = "cargo install --locked --config net.git-fetch-with-cli=true \
-                       --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper";
+/// What Zed shows when the helper is not on PATH: how to install it from
+/// source, and from a prebuilt package.
+const MISSING: &str = "gauge-kotlin-helper was not found on PATH. Install it with: \
+                       cargo install --locked --config net.git-fetch-with-cli=true \
+                       --git https://github.com/oki07/zed-gauge-kotlin gauge-kotlin-helper; \
+                       or, from a prebuilt package, with its install.sh";
 
 /// Where the helper finds the shell's GAUGE_HOME (empty for none) when
 /// GAUGE_HOME is the one the settings name.
@@ -52,9 +56,7 @@ impl zed::Extension for GaugeKotlin {
         language_server_id: &LanguageServerId,
         worktree: &Worktree,
     ) -> Result<zed::Command> {
-        let command = worktree
-            .which(HELPER)
-            .ok_or_else(|| format!("{HELPER} was not found on PATH. Install it with: {INSTALL}"))?;
+        let command = worktree.which(HELPER).ok_or_else(|| MISSING.to_string())?;
         // `"lsp": {"gauge": {"settings": {"gauge_path": "...", "gauge_home":
         // "..."}}}`; an empty value counts as none.
         let settings = LspSettings::for_worktree(language_server_id.as_ref(), worktree)?.settings;
@@ -176,9 +178,7 @@ impl zed::Extension for GaugeKotlin {
         _user_provided_debug_adapter_path: Option<String>,
         worktree: &Worktree,
     ) -> Result<DebugAdapterBinary> {
-        let helper = worktree
-            .which(HELPER)
-            .ok_or_else(|| format!("{HELPER} was not found on PATH. Install it with: {INSTALL}"))?;
+        let helper = worktree.which(HELPER).ok_or_else(|| MISSING.to_string())?;
         let adapter = kotlin_debug_adapter()?;
         // A task with no folder of its own starts in the project's, as a
         // run task in Zed's terminal does.
