@@ -77,6 +77,7 @@ const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
        gauge-kotlin-helper run [<argument>...]
        gauge-kotlin-helper debug --adapter <command>
        gauge-kotlin-helper preview <file>
+       gauge-kotlin-helper --version
 
   lsp    in a Gauge project (a directory whose manifest.json names the
          project's language, as Gauge requires): run
@@ -126,7 +127,10 @@ const USAGE: &str = "usage: gauge-kotlin-helper lsp [--gauge <path>]
          user's cache, and open the page with `open` (`xdg-open` other than
          on macOS); when `gauge --version --machine-readable` lists no
          spectacle plugin, say so and that the task \"Gauge: install
-         spectacle\" installs it";
+         spectacle\" installs it
+
+  --version
+         print the helper's name and version";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -151,6 +155,10 @@ fn main() -> ExitCode {
         ["run", ..] => run::run(&args[1..]),
         ["debug", "--adapter", adapter] => debug::debug(adapter),
         ["preview", file] => preview::preview(file),
+        ["--version"] => {
+            println!("gauge-kotlin-helper {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
