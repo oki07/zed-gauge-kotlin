@@ -29,7 +29,8 @@ as HTML, Gauge's Spectacle plugin too ([below](#previewing-a-file)). To
 debug, nothing more: the extension downloads the debugger the first time
 ([below](#debugging)). Install Zed's Kotlin extension too (Zed offers it
 the first time a `.kt` file opens): it colours the Kotlin step files, and
-without it Zed does not pass them to this extension.
+without it this extension reads them only as saved and is asked nothing
+in them.
 
 To build, you need git, a C compiler and Rust. On a Mac, the Xcode
 Command Line Tools (`xcode-select --install`) bring git and the
